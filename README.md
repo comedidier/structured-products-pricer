@@ -13,7 +13,17 @@ Pricer de produits structurés en Python : formules fermées de Black-Scholes et
 - [x] Autocall Phoenix (coupons à mémoire, barrière de protection européenne)
 - [x] Pricing au pair (participation ou coupon qui fait valoir le produit 100 % moins la marge)
 - [x] Greeks de l'autocall par bump & reprice (avec common random numbers)
-- [ ] Interface Streamlit
+- [x] Interface Streamlit
+
+## Application
+
+Une application Streamlit permet de structurer chaque produit en direct : curseurs pour les paramètres de marché et du produit, prix ou coupon au pair, greeks et graphique du payoff.
+
+![Application Streamlit](images/app.png)
+
+```bash
+streamlit run app.py
+```
 
 ## Le modèle
 
@@ -82,6 +92,7 @@ Exemple (5 ans, observations trimestrielles, rappel 100 %, coupon 70 %, protecti
 ```bash
 pip install -r requirements.txt
 pytest          # lance les tests
+streamlit run app.py              # lance l'application
 python demo.py                    # compare BS et Monte Carlo
 python demo_capital_protected.py  # structuration d'une note à capital garanti
 python demo_reverse_convertible.py # structuration d'une reverse convertible
@@ -91,6 +102,7 @@ python demo_autocall.py            # structuration d'un autocall Phoenix
 ## Structure
 
 ```
+app.py                 # application Streamlit
 pricer/
 ├── market.py          # données de marché
 ├── black_scholes.py   # formules fermées + greeks

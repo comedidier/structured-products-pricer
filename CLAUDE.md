@@ -16,6 +16,7 @@ Côme débute en Python : explique ce que tu fais, en français, et privilégie 
 - `pricer/barriers.py` : puts down-and-in (continu avec correction BGK, et européen).
 - `pricer/products/` : `CapitalProtectedNote`, `BarrierReverseConvertible`, `PhoenixAutocall`.
 - `demo*.py` : une démo par produit, qui génère les graphiques de `images/`.
+- `app.py` : application Streamlit, un onglet par produit (`streamlit run app.py`), testée dans `tests/test_app.py`.
 
 ## Conventions financières
 - Taux en continu, vol annuelle, maturités en années.
@@ -24,6 +25,6 @@ Côme débute en Python : explique ce que tu fais, en français, et privilégie 
 - Greeks : vega par point de vol, theta par jour, delta de l'autocall pour +1 % de spot.
 
 ## Prochaines étapes
-1. Repo Git + publication sur GitHub.
-2. App Streamlit (`app.py`) : un onglet par produit, curseurs pour les paramètres, prix au pair, greeks, graphiques.
+1. ~~Repo Git + publication sur GitHub.~~ Fait : github.com/comedidier/structured-products-pricer
+2. ~~App Streamlit (`app.py`).~~ Fait. Greeks de la reverse convertible à ajouter.
 3. Extensions : step-down et période de non-rappel sur l'autocall, worst-of sur panier, smile de vol, README en anglais.
