@@ -235,3 +235,101 @@ def test_recherche_sans_internet(monkeypatch):
     monkeypatch.setattr(yfinance, "Ticker", FauxTickerDevise)
     resultats = md.search_underlyings("apple")
     assert [(r["ticker"], r["devise"]) for r in resultats] == [("AAPL", "USD"), ("VOD.L", "GBP"), ("XYZ", "EUR")]
+
+
+# ----------------------------------------------------------------------
+# Dernier cours (différé) ou dernière clôture
+# ----------------------------------------------------------------------
+from datetime import date as Date
+
+HEURE = pd.Timestamp("2026-12-08 17:39", tz="Europe/Paris")
+CLOTURE, DATE_CLOTURE = 49.38, Date(2026, 12, 7)
+
+
+def test_spot_dernier_cours_si_disponible():
+    assert md.choose_spot(49.90, HEURE, CLOTURE, DATE_CLOTURE) == (49.90, "dernier cours", HEURE)
+
+
+@pytest.mark.parametrize("dernier", [None, np.nan, 0.0, -1.0])
+def test_spot_cloture_si_dernier_cours_invalide(dernier):
+    assert md.choose_spot(dernier, HEURE, CLOTURE, DATE_CLOTURE) == (CLOTURE, "clôture", None)
+
+
+def test_spot_cloture_si_dernier_cours_perime():
+    """Un « dernier cours » plus ancien que la dernière clôture est périmé : on prend la clôture."""
+    ancien = pd.Timestamp("2026-12-03 17:35", tz="Europe/Paris")
+    assert md.choose_spot(48.0, ancien, CLOTURE, DATE_CLOTURE) == (CLOTURE, "clôture", None)
+
+
+def test_spot_dernier_cours_meme_sans_heure():
+    assert md.choose_spot(49.90, None, CLOTURE, DATE_CLOTURE) == (49.90, "dernier cours", None)
+
+
+def test_lecture_de_l_heure_du_dernier_echange():
+    # En secondes depuis 1970 (UTC), converties dans le fuseau de la place
+    secondes = int(pd.Timestamp("2026-12-08 16:39", tz="UTC").timestamp())  # 17:39 à Paris
+    heure = md.parse_market_time(secondes, "Europe/Paris")
+    assert heure == pd.Timestamp("2026-12-08 17:39", tz="Europe/Paris")
+    assert str(heure.tz) == "Europe/Paris"
+    # Déjà un Timestamp : inchangé
+    assert md.parse_market_time(HEURE) == HEURE
+    assert md.parse_market_time(None) is None
+
+
+class FauxTickerAvecDernierCours(FauxTicker):
+    """Historique de FauxTicker + dernier cours différé, comme le renvoie Yahoo en séance."""
+    devise = "EUR"
+    dernier = 123.45
+
+    @property
+    def fast_info(self):
+        return {"last_price": self.dernier}
+
+    @property
+    def history_metadata(self):
+        return {"currency": self.devise, "exchangeTimezoneName": "Europe/Paris",
+                "regularMarketTime": pd.Timestamp("2026-12-08 15:12", tz="Europe/Paris")}
+
+
+def test_telechargement_spot_dernier_cours_vol_et_dividendes_sur_clotures(monkeypatch):
+    import yfinance
+    monkeypatch.setattr(yfinance, "Ticker", FauxTickerParis)  # sans dernier cours
+    sur_clotures = md.fetch_equity_data("FAUX.PA")
+    monkeypatch.setattr(yfinance, "Ticker", FauxTickerAvecDernierCours)
+    donnees = md.fetch_equity_data("FAUX.PA")
+
+    assert donnees["spot"] == pytest.approx(123.45)
+    assert donnees["source_spot"] == "dernier cours"
+    assert donnees["heure_spot"] == "2026-12-08T15:12:00+01:00"
+    # Clôture, vol et dividendes : identiques au calcul sur les seules clôtures
+    assert donnees["cloture"] == pytest.approx(sur_clotures["spot"])
+    assert donnees["vol"] == pytest.approx(sur_clotures["vol"])
+    assert donnees["div_yield"] == pytest.approx(sur_clotures["div_yield"])
+
+
+def test_telechargement_dernier_cours_en_pence(monkeypatch):
+    import yfinance
+
+    class FauxTickerLondresEnSeance(FauxTickerAvecDernierCours):
+        devise = "GBp"
+        dernier = 109.05  # pence
+
+    monkeypatch.setattr(yfinance, "Ticker", FauxTickerLondresEnSeance)
+    donnees = md.fetch_equity_data("FAUX.L")
+    assert donnees["spot"] == pytest.approx(1.0905)
+    assert donnees["devise"] == "GBP"
+
+
+def test_telechargement_cloture_si_fast_info_echoue(monkeypatch):
+    import yfinance
+
+    class FauxTickerSansFastInfo(FauxTickerAvecDernierCours):
+        @property
+        def fast_info(self):
+            raise KeyError("last_price")
+
+    monkeypatch.setattr(yfinance, "Ticker", FauxTickerSansFastInfo)
+    donnees = md.fetch_equity_data("FAUX.PA")
+    assert donnees["source_spot"] == "clôture"
+    assert donnees["spot"] == pytest.approx(donnees["cloture"])
+    assert donnees["heure_spot"] is None

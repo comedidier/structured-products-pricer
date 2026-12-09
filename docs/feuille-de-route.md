@@ -17,7 +17,7 @@ Les étapes sont classées de la plus simple à la plus avancée.
 - Mettre les résultats de recherche en cache.
 - Tests (hors ligne) : la fonction qui filtre et met en forme les résultats de recherche, et la conversion GBp → GBP.
 
-## Étape 2 : dernier cours disponible
+## Étape 2 : dernier cours disponible ✅ fait
 
 > Source : on reste sur **Yahoo Finance (yfinance)**. Boursorama ne propose pas d'API publique, et récupérer ses pages automatiquement (scraping) est fragile et contraire à ses conditions d'utilisation. Les API gratuites sérieuses (Twelve Data, Alpha Vantage…) couvrent mal ou pas du tout Euronext dans leur offre gratuite. Le temps réel Euronext est payant : les banques passent par Bloomberg ou Refinitiv. Si besoin plus tard, prévoir une source de secours avec clé API, stockée dans une variable d'environnement et **jamais commitée sur GitHub**.
 

@@ -145,6 +145,41 @@ def result_label(resultat):
     return f"{resultat['ticker']} · {resultat['place']} · {devise} — {resultat['nom']}"
 
 
+def parse_market_time(value, timezone=None):
+    """
+    Heure du dernier échange donnée par Yahoo -> pd.Timestamp avec fuseau horaire (ou None).
+    Selon les versions, yfinance la donne déjà en Timestamp, ou en secondes depuis 1970 (UTC).
+    """
+    import pandas as pd
+
+    if value is None:
+        return None
+    if isinstance(value, (int, float)):
+        horodatage = pd.Timestamp(value, unit="s", tz="UTC")
+        return horodatage.tz_convert(timezone) if timezone else horodatage
+    return pd.Timestamp(value)
+
+
+def choose_spot(last_price, last_time, close, close_date):
+    """
+    Choix du spot : le dernier cours s'il est disponible, sinon la dernière clôture.
+
+    last_price : dernier cours Yahoo (différé d'environ 15 minutes), ou None
+    last_time  : heure de ce dernier cours (pd.Timestamp), ou None si inconnue
+    close, close_date : dernière clôture de l'historique et sa date
+    Renvoie (spot, source, heure) avec source = "dernier cours" ou "clôture".
+
+    On revient à la clôture si le dernier cours est absent, nul, NaN,
+    ou plus ancien que la dernière clôture (donnée périmée).
+    """
+    valide = last_price is not None and np.isfinite(last_price) and last_price > 0
+    if not valide:
+        return close, "clôture", None
+    if last_time is not None and last_time.date() < close_date:
+        return close, "clôture", None
+    return float(last_price), "dernier cours", last_time
+
+
 # ----------------------------------------------------------------------
 # Téléchargements
 # ----------------------------------------------------------------------
@@ -167,6 +202,9 @@ def search_underlyings(query, max_results=10):
 def fetch_equity_data(ticker):
     """
     Spot, vol historique 1 an, dividende et devise d'une action, via Yahoo Finance.
+
+    Spot = dernier cours (différé d'environ 15 minutes), sinon dernière clôture.
+    Vol et dividendes sont calculés sur les clôtures.
     Les prix sont renvoyés dans la vraie devise (en GBP et non en pence pour Londres).
     Lève une exception si les données sont indisponibles (pas de réseau, ticker inconnu).
     """
@@ -182,18 +220,32 @@ def fetch_equity_data(ticker):
 
     # Devise de cotation, lue dans les métadonnées de l'historique (pas de requête en plus).
     # Les actions de Londres sont en pence (GBp) : on convertit cours et dividendes en livres.
-    devise_cotation = (getattr(action, "history_metadata", None) or {}).get("currency") or "?"
+    metadonnees = getattr(action, "history_metadata", None) or {}
+    devise_cotation = metadonnees.get("currency") or "?"
     devise, diviseur = normalize_currency(devise_cotation)
     histo[["Close", "Adj Close", "Dividends"]] = histo[["Close", "Adj Close", "Dividends"]] / diviseur
 
     derniere_date = histo.index[-1]
-    spot = float(histo["Close"].iloc[-1])  # dernier cours de clôture réel
-    # Vol sur les cours AJUSTÉS des dividendes : sinon chaque détachement
+    cloture = float(histo["Close"].iloc[-1])  # dernier cours de clôture
+    # Vol sur les clôtures AJUSTÉES des dividendes : sinon chaque détachement
     # ressemblerait à une baisse du cours et gonflerait la vol.
     vol = historical_vol(histo["Adj Close"])
-    q, total_div = dividend_yield(histo["Dividends"], spot, derniere_date)
+    q, total_div = dividend_yield(histo["Dividends"], cloture, derniere_date)
+
+    # Dernier cours (différé), avec l'heure du dernier échange lue dans les métadonnées
+    try:
+        dernier_cours = action.fast_info["last_price"]
+        dernier_cours = None if dernier_cours is None else float(dernier_cours) / diviseur
+    except Exception:
+        dernier_cours = None
+    heure = parse_market_time(metadonnees.get("regularMarketTime"), metadonnees.get("exchangeTimezoneName"))
+    spot, source_spot, heure_spot = choose_spot(dernier_cours, heure, cloture, derniere_date.date())
+
     return {
         "spot": spot,
+        "source_spot": source_spot,  # "dernier cours" ou "clôture"
+        "heure_spot": heure_spot.isoformat() if heure_spot is not None else None,
+        "cloture": cloture,
         "vol": vol,
         "div_yield": q,
         "dividendes_12m": total_div,

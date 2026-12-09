@@ -16,6 +16,7 @@ Pricer de produits structurés en Python : formules fermées de Black-Scholes et
 - [x] Interface Streamlit
 - [x] Données de marché automatiques sur les actions du CAC 40 (Yahoo Finance, courbe des taux BCE)
 - [x] Recherche de n'importe quelle action par nom ou ticker, avec sa devise de cotation
+- [x] Spot au dernier cours disponible (différé), avec son horodatage
 
 ## Application
 
@@ -36,11 +37,13 @@ streamlit run app.py
 
 | Paramètre | Calcul | Source |
 |---|---|---|
-| Spot | dernier cours de clôture | Yahoo Finance (`yfinance`) |
-| Volatilité | écart-type des rendements log quotidiens sur 1 an × √252, sur les cours ajustés des dividendes | Yahoo Finance |
-| Dividende | dividendes des 12 derniers mois / spot, converti en taux continu : $q = \ln(1 + D/S)$ | Yahoo Finance |
+| Spot | dernier cours (`fast_info["last_price"]`, différé d'environ 15 minutes), avec l'heure du dernier échange ; à défaut, dernière clôture | Yahoo Finance (`yfinance`) |
+| Volatilité | écart-type des rendements log quotidiens sur 1 an × √252, sur les clôtures ajustées des dividendes | Yahoo Finance |
+| Dividende | dividendes des 12 derniers mois / dernière clôture, converti en taux continu : $q = \ln(1 + D/S)$ | Yahoo Finance |
 | Taux sans risque | taux zéro-coupon interpolé linéairement à la maturité du produit | [BCE](https://data.ecb.europa.eu/) : courbe des obligations d'État AAA de la zone euro (série `YC.B.U2.EUR.4F.G_N_A.SV_C_YM.SR_*`, modèle de Svensson, taux continus) |
 | Spread de l'émetteur | 50 bp par défaut | saisie manuelle |
+
+Le dernier cours sert au pricing **indicatif** en cours de séance. Dans une banque, le strike d'un produit est fixé sur le cours de clôture officiel de la date de strike, et les données temps réel viennent de Bloomberg ou Refinitiv (le temps réel Euronext est payant).
 
 Les prix sont exprimés dans la devise de cotation de l'action. Yahoo cote les actions de Londres en **pence (GBp)** : cours et dividendes sont divisés par 100 et traités en livres (GBP). Même traitement pour les cents sud-africains (ZAc) et les agorot israéliens (ILA).
 
@@ -149,6 +152,6 @@ demo.py                # démo et graphique de convergence
 - Taux et dividendes constants sur la durée du produit : le taux est celui de la courbe à la maturité, sans structure par terme dans la simulation.
 - Taux sans risque sur la courbe des États AAA : les banques actualisent plutôt sur la courbe €STR (OIS).
 - **Une seule courbe de taux, en euros** : pour une action cotée dans une autre devise (USD, GBP, CHF...), l'application le signale et il faut saisir le taux de cette devise à la main.
-- Données Yahoo Finance gratuites, sans garantie : cours parfois manquants ou corrigés après coup.
+- Données Yahoo Finance gratuites, sans garantie : cours **différés** (environ 15 minutes), parfois manquants ou corrigés après coup.
 - Un seul sous-jacent : les produits worst-of sur panier nécessiteront une simulation corrélée.
 - Autocall : pas de barrière de rappel dégressive (step-down) ni de période de non-rappel pour l'instant.

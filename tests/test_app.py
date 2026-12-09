@@ -172,3 +172,23 @@ def test_taux_saisi_a_la_main(app):
     attendu = CapitalProtectedNote(maturity=5).fair_participation(marche, margin=0.01)
     assert en_nombre(metrique(app, "Participation au pair")) == pytest.approx(attendu, abs=1e-4)
     assert any("saisie manuelle" in c.value for c in app.caption)
+
+
+def test_affichage_du_dernier_cours_differe(app, monkeypatch):
+    monkeypatch.setattr(market_data, "fetch_equity_data", lambda ticker: dict(
+        ACTION_FICTIVE, spot=50.5, cloture=50.0, source_spot="dernier cours",
+        heure_spot="2026-12-08T15:12:00+01:00"))
+    st.cache_data.clear()
+    app.run()
+    assert not app.exception
+    tableau = app.dataframe[0].value
+    lignes = dict(zip(tableau["Paramètre"], zip(tableau["Valeur"], tableau["Date"])))
+    assert lignes["Spot — dernier cours (différé)"] == ("50,50 EUR", "08/12 15:12 UTC+1")
+    assert lignes["Dernière clôture"] == ("50,00 EUR", "07/12/2026")
+    assert app.number_input(key="cpn_spot_AC.PA").value == 50.5  # le formulaire part du dernier cours
+    assert any("clôture officiel" in c.value for c in app.caption)
+
+
+def test_affichage_si_seulement_la_cloture(app):
+    lignes = app.dataframe[0].value["Paramètre"].tolist()
+    assert "Spot — dernière clôture" in lignes

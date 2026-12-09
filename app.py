@@ -47,6 +47,15 @@ def nombre(x, decimales=2):
     return f"{x:,.{decimales}f}".replace(",", " ").replace(".", ",")
 
 
+def horodatage_fr(iso):
+    """'2026-12-08T17:39:00+01:00' -> '08/12 17:39 UTC+1' : heure de la place de cotation."""
+    if not iso:
+        return "—"
+    moment = datetime.fromisoformat(iso)
+    heures = moment.utcoffset().total_seconds() / 3600  # décalage horaire, ex : +1
+    return moment.strftime("%d/%m %H:%M") + f" UTC{heures:+g}"
+
+
 def date_fr(iso):
     """'2026-12-07' -> '07/12/2026'"""
     return date.fromisoformat(iso).strftime("%d/%m/%Y") if iso else "—"
@@ -156,30 +165,48 @@ with st.container(border=True):
     st.subheader("Données de marché")
     date_courbe = date_fr(courbe[1]) if courbe else "—"
     taux_affiches = " · ".join(f"{m}A {pct(taux_sans_risque(m)[0])}" for m in (1, 3, 5, 10))
+    # Spot : dernier cours différé si Yahoo le fournit, sinon dernière clôture
+    cloture = action.get("cloture", action["spot"])
+    if action.get("source_spot") == "dernier cours":
+        libelle_spot = "Spot — dernier cours (différé)"
+        source_spot = f"{source_action} — différé ~15 min"
+        date_spot = horodatage_fr(action.get("heure_spot"))
+    else:
+        libelle_spot = "Spot — dernière clôture"
+        source_spot = f"{source_action} — dernier cours indisponible"
+        date_spot = date_fr(action["date"])
     st.dataframe({
-        "Paramètre": ["Spot", "Volatilité", "Dividende", "Taux sans risque", "Spread émetteur"],
+        "Paramètre": [libelle_spot, "Dernière clôture", "Volatilité", "Dividende", "Taux sans risque",
+                      "Spread émetteur"],
         "Valeur": [
             f"{nombre(action['spot'])} {devise}",
+            f"{nombre(cloture)} {devise}",
             pct(action["vol"]),
             f"{pct(action['div_yield'])} ({nombre(action['dividendes_12m'], 3)} {devise} sur 12 mois)",
             taux_affiches,
             f"{SPREAD_DEFAUT_BP} bp",
         ],
         "Source": [
-            f"{source_action} — dernière clôture",
-            f"{source_action} — vol historique 1 an",
-            f"{source_action} — dividendes 12 mois",
-            ("BCE — courbe AAA zone euro" if courbe else "taux par défaut")
+            source_spot,
+            f"{source_action} — clôture",
+            f"{source_action} — 1 an de clôtures",
+            f"{source_action} — 12 mois / clôture",
+            ("BCE — courbe AAA" if courbe else "taux par défaut")
             + ("" if devise == "EUR" else f" ⚠️ taux EUR, sous-jacent en {devise}"),
             "saisie manuelle",
         ],
-        "Date": [date_fr(action["date"])] * 3 + [date_courbe, "—"],
+        "Date": [date_spot] + [date_fr(action["date"])] * 3 + [date_courbe, "—"],
     }, hide_index=True, use_container_width=True)
     st.warning(
         "**La volatilité est historique, pas implicite.** Elle mesure les variations passées "
         "du cours sur un an. Un desk utiliserait la volatilité implicite des options cotées, "
         "qui dépend du strike et de la maturité (smile) : les prix affichés ici sont indicatifs.",
         icon="⚠️",
+    )
+    st.caption(
+        "Les cours Yahoo Finance sont **différés** (environ 15 minutes sur Euronext) : le dernier cours "
+        "sert au pricing indicatif en séance. Pour un vrai produit, le strike est fixé sur le **cours de "
+        "clôture officiel** de la date de strike."
     )
     if devise != "EUR":
         st.warning(
@@ -204,6 +231,7 @@ def saisie_marche(prefixe):
     st.markdown("**Marché** (modifiable)")
     c1, c2, c3 = st.columns(3)
     spot = c1.number_input(f"Spot ({devise})", min_value=0.01, value=round(action["spot"], 2),
+                           help="Pré-rempli avec le dernier cours différé (ou la dernière clôture).",
                            key=f"{prefixe}_spot_{ticker}")
     vol = c2.number_input("Vol historique (%)", 1.0, 150.0, round(100 * action["vol"], 2), 0.5,
                           key=f"{prefixe}_vol_{ticker}")
