@@ -1,46 +1,54 @@
 """
-Application Streamlit du pricer : un onglet par produit structuré.
+Application Streamlit du pricer : un écran par produit structuré.
 
 Lancement :
     streamlit run app.py
 
-Les paramètres de marché sont dans la barre latérale et communs aux trois produits.
-Le spot initial est fixé à 100 : les produits ne dépendent que de la performance S_T / S0.
+Fonctionnement :
+  1. on choisit un sous-jacent du CAC 40 dans la barre latérale ;
+  2. les données de marché sont téléchargées (Yahoo Finance, BCE) et mises en cache 1 heure ;
+  3. pour chaque produit, un formulaire reprend ces données (modifiables à la main)
+     et les paramètres du produit ; le calcul ne se lance qu'au clic sur « Price ».
 """
+
+from datetime import date, datetime
 
 import matplotlib.pyplot as plt
 import numpy as np
 import streamlit as st
 
 from pricer import Market, CapitalProtectedNote, BarrierReverseConvertible, PhoenixAutocall
+from pricer import market_data
 from pricer.black_scholes import bs_greeks
+from pricer.data.cac40 import CAC40
 
-SPOT = 100.0
-N_PATHS = 50_000  # trajectoires Monte Carlo de l'autocall (compromis précision / vitesse)
+N_PATHS = 50_000  # trajectoires Monte Carlo (compromis précision / vitesse)
+SPREAD_DEFAUT_BP = 50
+MARGE_DEFAUT = 1.0  # en %
+# Valeurs de secours si Yahoo Finance ne répond pas
+MARCHE_SECOURS = {"spot": 100.0, "vol": 0.20, "div_yield": 0.0, "dividendes_12m": 0.0, "date": None}
 
 st.set_page_config(page_title="Pricer de produits structurés", layout="wide")
-st.title("Pricer de produits structurés")
-st.caption("Black-Scholes et Monte Carlo — prix au pair pour un nominal de 100, "
-           "probabilités risque-neutres.")
 
 
 # ----------------------------------------------------------------------
-# Barre latérale : paramètres de marché, communs à tous les produits
+# Petites fonctions d'affichage
 # ----------------------------------------------------------------------
-st.sidebar.header("Marché")
-rate = st.sidebar.slider("Taux sans risque (%)", 0.0, 6.0, 3.0, 0.1) / 100
-div_yield = st.sidebar.slider("Dividende continu (%)", 0.0, 6.0, 2.0, 0.1) / 100
-vol = st.sidebar.slider("Volatilité (%)", 5.0, 60.0, 20.0, 0.5) / 100
-funding_spread = st.sidebar.slider("Spread de financement émetteur (bp)", 0, 200, 50, 5) / 10_000
-st.sidebar.header("Structuration")
-margin = st.sidebar.slider("Marge de l'émetteur (%)", 0.0, 3.0, 1.0, 0.1) / 100
-
-market = Market(spot=SPOT, rate=rate, div_yield=div_yield, vol=vol, funding_spread=funding_spread)
+def pct(x, decimales=2):
+    """0.0615 -> '6,15 %'"""
+    return f"{100 * x:.{decimales}f} %".replace(".", ",")
 
 
-def pct(x):
-    """Affiche 0.0615 sous la forme '6,15 %'."""
-    return f"{100 * x:.2f} %".replace(".", ",")
+def nombre(x, decimales=2):
+    """1234.5 -> '1 234,50' (et '—' si la valeur n'existe pas, ex : aucun scénario de perte)"""
+    if x is None or np.isnan(x):
+        return "—"
+    return f"{x:,.{decimales}f}".replace(",", " ").replace(".", ",")
+
+
+def date_fr(iso):
+    """'2026-12-07' -> '07/12/2026'"""
+    return date.fromisoformat(iso).strftime("%d/%m/%Y") if iso else "—"
 
 
 def payoff_chart(perfs, courbes, barrieres, titre):
@@ -49,7 +57,7 @@ def payoff_chart(perfs, courbes, barrieres, titre):
     courbes   : liste de (valeurs, libellé, style de ligne)
     barrieres : liste de (niveau en % du spot initial, libellé)
     """
-    fig, ax = plt.subplots(figsize=(7, 3.8))
+    fig, ax = plt.subplots(figsize=(7, 3.6))
     for valeurs, libelle, style in courbes:
         ax.plot(100 * perfs, valeurs, style, label=libelle, linewidth=2)
     for niveau, libelle in barrieres:
@@ -65,148 +73,319 @@ def payoff_chart(perfs, courbes, barrieres, titre):
     return fig
 
 
-tab_cpn, tab_brc, tab_ac = st.tabs(["Note à capital garanti", "Reverse convertible", "Autocall Phoenix"])
+def ligne_de_metriques(items):
+    """Affiche une ligne de métriques : items = liste de (libellé, valeur, aide)."""
+    for colonne, (libelle, valeur, aide) in zip(st.columns(len(items)), items):
+        colonne.metric(libelle, valeur, help=aide)
 
 
 # ----------------------------------------------------------------------
-# Onglet 1 : note à capital garanti
+# Données de marché (mises en cache 1 heure)
 # ----------------------------------------------------------------------
-with tab_cpn:
-    col_param, col_resultat = st.columns([1, 2])
+@st.cache_data(ttl=3600, show_spinner="Téléchargement des cours (Yahoo Finance)…")
+def donnees_action(ticker):
+    return market_data.fetch_equity_data(ticker)
 
-    with col_param:
-        st.subheader("Produit")
+
+@st.cache_data(ttl=3600, show_spinner="Téléchargement de la courbe des taux (BCE)…")
+def courbe_bce():
+    return market_data.fetch_ecb_curve()
+
+
+st.sidebar.header("Sous-jacent")
+nom, ticker = st.sidebar.selectbox("Action du CAC 40", CAC40, format_func=lambda x: f"{x[0]} ({x[1]})")
+st.sidebar.caption("Composition du CAC 40 en vigueur depuis le 22/12/2025.")
+
+try:
+    action = donnees_action(ticker)
+    source_action = "Yahoo Finance"
+except Exception as erreur:
+    action = MARCHE_SECOURS
+    source_action = "valeur de secours, à saisir à la main"
+    st.sidebar.error(f"Données Yahoo Finance indisponibles pour {ticker} ({erreur}). "
+                     "Valeurs de secours utilisées : saisissez-les dans le formulaire.")
+
+try:
+    courbe = courbe_bce()
+except Exception:
+    courbe = None
+    st.sidebar.warning(f"API de la BCE indisponible : taux par défaut de {pct(market_data.DEFAULT_RATE)}.")
+
+
+def taux_sans_risque(maturite):
+    """(taux, source) à la maturité du produit, depuis la courbe BCE ou le taux par défaut."""
+    if courbe is None:
+        return market_data.DEFAULT_RATE, "taux par défaut (API BCE indisponible)"
+    return market_data.risk_free_rate(maturite, courbe)
+
+
+# ----------------------------------------------------------------------
+# En-tête et encadré « Données de marché »
+# ----------------------------------------------------------------------
+st.title("Pricer de produits structurés")
+st.caption(f"Sous-jacent : **{nom}** ({ticker}) — nominal 100, probabilités risque-neutres.")
+
+with st.container(border=True):
+    st.subheader("Données de marché")
+    date_courbe = date_fr(courbe[1]) if courbe else "—"
+    taux_affiches = " · ".join(f"{m}A {pct(taux_sans_risque(m)[0])}" for m in (1, 3, 5, 10))
+    st.dataframe({
+        "Paramètre": ["Spot", "Volatilité", "Dividende", "Taux sans risque", "Spread émetteur"],
+        "Valeur": [
+            f"{nombre(action['spot'])} €",
+            pct(action["vol"]),
+            f"{pct(action['div_yield'])} ({nombre(action['dividendes_12m'])} € sur 12 mois)",
+            taux_affiches,
+            f"{SPREAD_DEFAUT_BP} bp",
+        ],
+        "Source": [
+            f"{source_action} — dernière clôture",
+            f"{source_action} — vol historique 1 an",
+            f"{source_action} — dividendes 12 mois",
+            "BCE — courbe AAA zone euro" if courbe else "taux par défaut",
+            "saisie manuelle",
+        ],
+        "Date": [date_fr(action["date"])] * 3 + [date_courbe, "—"],
+    }, hide_index=True, use_container_width=True)
+    st.warning(
+        "**La volatilité est historique, pas implicite.** Elle mesure les variations passées "
+        "du cours sur un an. Un desk utiliserait la volatilité implicite des options cotées, "
+        "qui dépend du strike et de la maturité (smile) : les prix affichés ici sont indicatifs.",
+        icon="⚠️",
+    )
+    st.caption("Vol : écart-type des rendements log quotidiens × √252. Dividende : dividendes des 12 derniers mois "
+               "/ spot, converti en taux continu. Taux : courbe zéro-coupon BCE des obligations d'État AAA "
+               "de la zone euro, interpolée à la maturité du produit. Toutes les valeurs sont modifiables "
+               "dans le formulaire du produit.")
+
+
+def saisie_marche(prefixe):
+    """
+    Champs de marché du formulaire, pré-remplis avec les données téléchargées.
+    La clé contient le ticker : quand on change de sous-jacent, les champs se remettent à jour.
+    """
+    st.markdown("**Marché** (modifiable)")
+    c1, c2, c3 = st.columns(3)
+    spot = c1.number_input("Spot (€)", min_value=0.01, value=round(action["spot"], 2),
+                           key=f"{prefixe}_spot_{ticker}")
+    vol = c2.number_input("Vol historique (%)", 1.0, 150.0, round(100 * action["vol"], 2), 0.5,
+                          key=f"{prefixe}_vol_{ticker}")
+    div = c3.number_input("Dividende continu (%)", 0.0, 20.0, round(100 * action["div_yield"], 2), 0.1,
+                          key=f"{prefixe}_div_{ticker}")
+    c4, c5, c6 = st.columns(3)
+    taux = c4.number_input("Taux (%)", -2.0, 15.0, value=None, step=0.1, key=f"{prefixe}_taux",
+                           placeholder="courbe BCE",
+                           help="Laisser vide pour prendre la courbe BCE à la maturité du produit.")
+    spread = c5.number_input("Spread émetteur (bp)", 0, 500, SPREAD_DEFAUT_BP, 5, key=f"{prefixe}_spread")
+    marge = c6.number_input("Marge (%)", 0.0, 5.0, MARGE_DEFAUT, 0.1, key=f"{prefixe}_marge")
+    return {"spot": spot, "vol": vol / 100, "div": div / 100,
+            "taux": None if taux is None else taux / 100, "spread": spread / 10_000, "marge": marge / 100}
+
+
+def construire_marche(saisie, maturite):
+    """Market à partir du formulaire. Renvoie (market, source du taux)."""
+    if saisie["taux"] is None:
+        taux, source = taux_sans_risque(maturite)
+    else:
+        taux, source = saisie["taux"], "saisie manuelle"
+    marche = Market(spot=saisie["spot"], rate=taux, div_yield=saisie["div"],
+                    vol=saisie["vol"], funding_spread=saisie["spread"])
+    return marche, source
+
+
+def afficher_resultat(cle):
+    """Encadré du dernier pricing du produit (gardé en mémoire entre deux clics)."""
+    resultat = st.session_state.get(cle)
+    if resultat is None:
+        st.info("Renseignez les paramètres puis cliquez sur **Price**.")
+        return
+    with st.container(border=True):
+        st.subheader(f"Résultat — {resultat['sous_jacent']}")
+        m = resultat["marche"]
+        st.caption(
+            f"Pricé le {resultat['heure']} · {resultat['methode']} · "
+            f"spot {nombre(m.spot)} €, vol {pct(m.vol)}, dividende {pct(m.div_yield)}, "
+            f"taux {pct(m.rate, 3)} ({resultat['source_taux']}), spread {m.funding_spread * 10_000:.0f} bp, "
+            f"marge {pct(resultat['marge'])}"
+        )
+        ligne_de_metriques(resultat["prix"])
+        if resultat["greeks"]:
+            ligne_de_metriques(resultat["greeks"])
+        else:
+            st.caption("Greeks : pas encore disponibles pour ce produit dans le pricer.")
+        if resultat["stats"]:
+            ligne_de_metriques(resultat["stats"])
+        st.pyplot(resultat["graphique"])
+
+
+def entete_resultat(marche, source_taux, marge, methode):
+    return {"sous_jacent": f"{nom} ({ticker})", "heure": datetime.now().strftime("%d/%m/%Y à %H:%M:%S"),
+            "marche": marche, "source_taux": source_taux, "marge": marge, "methode": methode}
+
+
+# Un sélecteur plutôt que des onglets (st.tabs) : les onglets reviennent au premier
+# à chaque clic sur « Price », alors que le sélecteur garde le produit choisi.
+PRODUITS = ["Note à capital garanti", "Reverse convertible", "Autocall Phoenix"]
+produit = st.radio("Produit", PRODUITS, horizontal=True, key="produit")
+
+
+# ----------------------------------------------------------------------
+# Produit 1 : note à capital garanti
+# ----------------------------------------------------------------------
+if produit == "Note à capital garanti":
+    col_form, col_resultat = st.columns([2, 3])
+
+    with col_form, st.form("form_cpn"):
+        saisie = saisie_marche("cpn")
+        st.markdown("**Produit**")
         maturite = st.slider("Maturité (années)", 1, 10, 5, key="cpn_mat")
         protection = st.slider("Protection du capital (%)", 80, 100, 100, key="cpn_prot") / 100
-        avec_cap = st.checkbox("Plafonner la hausse (cap)", value=False, key="cpn_avec_cap")
-        cap = st.slider("Cap (hausse max, %)", 10, 100, 40, 5, key="cpn_cap") / 100 if avec_cap else None
+        cap = st.number_input("Cap (hausse max, %)", 5, 200, value=None, step=5, key="cpn_cap",
+                              placeholder="pas de cap", help="Laisser vide pour une note sans cap.")
+        price = st.form_submit_button("Price", type="primary", use_container_width=True)
 
-    note = CapitalProtectedNote(maturity=maturite, protection=protection, cap=cap)
-
-    with col_resultat:
+    if price:
+        cap = None if cap is None else cap / 100
+        marche, source_taux = construire_marche(saisie, maturite)
+        note = CapitalProtectedNote(maturity=maturite, protection=protection, cap=cap)
         try:
-            participation = note.fair_participation(market, margin)
+            participation = note.fair_participation(marche, saisie["marge"])
         except ValueError as erreur:
-            st.error(str(erreur))
+            st.session_state["res_cpn"] = None
+            col_resultat.error(str(erreur))
         else:
             note.participation = participation
-            c1, c2, c3 = st.columns(3)
-            c1.metric("Participation", pct(participation), help="Participation au pair : la note vaut 100 × (1 - marge).")
-            c2.metric("Zéro-coupon", f"{note.zero_coupon_value(market):.2f}")
-            c3.metric("Options", help="Coût des options pour la participation au pair.", value=
-                      f"{participation * note.option_value_per_participation(market):.2f}")
-
+            S = marche.spot
             # Greeks : seule la jambe optionnelle dépend du spot et de la vol.
-            # Elle vaut participation × (nominal / S0) × (call ATM - call au cap).
-            params = (SPOT, SPOT, maturite, rate, div_yield, vol)
-            greeks = bs_greeks(*params, "call")
+            # Elle vaut participation × (nominal / S) × (call ATM - call au cap).
+            params = (S, maturite, marche.rate, marche.div_yield, marche.vol)
+            g = bs_greeks(S, S, *params[1:], "call")
             if cap is not None:
-                greeks_cap = bs_greeks(SPOT, SPOT * (1 + cap), maturite, rate, div_yield, vol, "call")
-                greeks = {k: greeks[k] - greeks_cap[k] for k in greeks}
-            quantite = participation * note.notional / SPOT
-            g1, g2, g3 = st.columns(3)
-            g1.metric("Delta", f"{quantite * greeks['delta']:.3f}", help="Variation du prix pour +1 de spot (spot initial 100).")
-            g2.metric("Gamma", f"{quantite * greeks['gamma']:.4f}")
-            g3.metric("Vega", f"{quantite * greeks['vega']:.3f}", help="Variation du prix pour +1 point de vol.")
-
+                g_cap = bs_greeks(S, S * (1 + cap), *params[1:], "call")
+                g = {k: g[k] - g_cap[k] for k in g}
+            quantite = participation * note.notional / S
             perfs = np.linspace(0.4, 2.0, 400)
-            barrieres = [(1 + cap, "cap")] if cap is not None else []
-            st.pyplot(payoff_chart(perfs, [(note.payoff(perfs * SPOT, SPOT), "Note", "-")],
-                                   barrieres, "Payoff à maturité"))
-
-
-# ----------------------------------------------------------------------
-# Onglet 2 : reverse convertible à barrière
-# ----------------------------------------------------------------------
-with tab_brc:
-    col_param, col_resultat = st.columns([1, 2])
-
-    with col_param:
-        st.subheader("Produit")
-        maturite = st.select_slider("Maturité (années)", [0.5, 1.0, 1.5, 2.0, 3.0], 1.0, key="brc_mat")
-        barriere = st.slider("Barrière (% du niveau initial)", 40, 95, 60, key="brc_bar") / 100
-        type_barriere = st.radio("Observation de la barrière", ["Quotidienne", "À maturité"], key="brc_type")
-
-    brc = BarrierReverseConvertible(
-        maturity=maturite,
-        barrier=barriere,
-        barrier_type="daily" if type_barriere == "Quotidienne" else "european",
-    )
+            st.session_state["res_cpn"] = entete_resultat(marche, source_taux, saisie["marge"],
+                                                          "formules fermées Black-Scholes") | {
+                "prix": [
+                    ("Participation au pair", pct(participation), "Participation qui fait valoir la note 100 × (1 - marge)."),
+                    ("Zéro-coupon", nombre(note.zero_coupon_value(marche)), "Jambe garantie, actualisée à taux + spread."),
+                    ("Options", nombre(participation * note.option_value_per_participation(marche)),
+                     "Coût du call (ou call spread) pour la participation au pair."),
+                ],
+                "greeks": [
+                    ("Delta", nombre(quantite * g["delta"] * S * 0.01, 3), "Variation du prix pour +1 % de spot."),
+                    ("Gamma", nombre(quantite * g["gamma"] * (S * 0.01) ** 2, 4), "Variation du delta pour +1 % de spot."),
+                    ("Vega", nombre(quantite * g["vega"], 3), "Variation du prix pour +1 point de vol."),
+                ],
+                "stats": [],
+                "graphique": payoff_chart(perfs, [(note.payoff(perfs * S, S), "Note", "-")],
+                                          [(1 + cap, "cap")] if cap is not None else [], "Payoff à maturité"),
+            }
 
     with col_resultat:
-        coupon = brc.fair_coupon(market, margin)
-        brc.coupon = coupon
-        c1, c2, c3 = st.columns(3)
-        c1.metric("Coupon au pair", pct(coupon), help="Coupon annuel qui fait valoir le produit 100 × (1 - marge).")
-        c2.metric("Put vendu", help="Valeur du put down-and-in vendu par l'investisseur.", value=f"{brc.put_value(market):.2f}")
-        c3.metric("Zéro-coupon", f"{brc.zero_coupon_value(market):.2f}")
-        st.info("Pas de greeks pour ce produit dans le pricer pour l'instant.")
+        afficher_resultat("res_cpn")
 
+
+# ----------------------------------------------------------------------
+# Produit 2 : reverse convertible à barrière
+# ----------------------------------------------------------------------
+if produit == "Reverse convertible":
+    col_form, col_resultat = st.columns([2, 3])
+
+    with col_form, st.form("form_brc"):
+        saisie = saisie_marche("brc")
+        st.markdown("**Produit**")
+        maturite = st.select_slider("Maturité (années)", [0.5, 1.0, 1.5, 2.0, 3.0], 1.0, key="brc_mat")
+        barriere = st.slider("Barrière (% du niveau initial)", 40, 95, 60, key="brc_bar") / 100
+        type_barriere = st.radio("Observation de la barrière", ["Quotidienne", "À maturité"],
+                                 horizontal=True, key="brc_type")
+        price = st.form_submit_button("Price", type="primary", use_container_width=True)
+
+    if price:
+        marche, source_taux = construire_marche(saisie, maturite)
+        brc = BarrierReverseConvertible(maturity=maturite, barrier=barriere,
+                                        barrier_type="daily" if type_barriere == "Quotidienne" else "european")
+        brc.coupon = brc.fair_coupon(marche, saisie["marge"])
+        stats = brc.risk_stats(marche, n_paths=N_PATHS, seed=42)
         perfs = np.linspace(0.2, 1.5, 400)
-        coupons_total = brc.notional * coupon * maturite
+        coupons_total = brc.notional * brc.coupon * maturite
         non_touchee = np.where(perfs >= barriere, brc.notional, np.nan) + coupons_total
-        touchee = brc.redemption(perfs * SPOT, True, SPOT) + coupons_total
-        st.pyplot(payoff_chart(
-            perfs,
-            [(non_touchee, "Barrière jamais touchée", "-"), (touchee, "Barrière touchée", "--")],
-            [(barriere, "barrière")],
-            "Remboursement + coupons à maturité",
-        ))
+        touchee = brc.redemption(perfs * marche.spot, True, marche.spot) + coupons_total
+        st.session_state["res_brc"] = entete_resultat(
+            marche, source_taux, saisie["marge"],
+            f"prix en formule fermée, statistiques Monte Carlo ({nombre(N_PATHS, 0)} trajectoires)") | {
+            "prix": [
+                ("Coupon au pair", pct(brc.coupon), "Coupon annuel qui fait valoir le produit 100 × (1 - marge)."),
+                ("Put vendu", nombre(brc.put_value(marche)), "Valeur du put down-and-in vendu par l'investisseur."),
+                ("Zéro-coupon", nombre(brc.zero_coupon_value(marche)), "Remboursement du nominal, actualisé à taux + spread."),
+            ],
+            "greeks": [],
+            "stats": [
+                ("Barrière touchée", pct(stats["proba_barriere_touchee"], 1), "Probabilité risque-neutre."),
+                ("Perte en capital", pct(stats["proba_perte_en_capital"], 1), "Probabilité risque-neutre."),
+                ("Remboursement si perte", nombre(stats["remboursement_moyen_si_perte"]), "Moyenne, hors coupons."),
+            ],
+            "graphique": payoff_chart(
+                perfs, [(non_touchee, "Barrière jamais touchée", "-"), (touchee, "Barrière touchée", "--")],
+                [(barriere, "barrière")], "Remboursement + coupons à maturité"),
+        }
+
+    with col_resultat:
+        afficher_resultat("res_brc")
 
 
 # ----------------------------------------------------------------------
-# Onglet 3 : autocall Phoenix
+# Produit 3 : autocall Phoenix
 # ----------------------------------------------------------------------
-@st.cache_data(show_spinner="Simulation Monte Carlo…")
-def autocall_resultats(params_produit, params_marche, marge):
-    """Coupon au pair, greeks et statistiques. Mis en cache : recalculé seulement si un paramètre change."""
-    produit = PhoenixAutocall(**params_produit)
-    marche = Market(**params_marche)
-    produit.coupon = produit.fair_coupon(marche, marge, n_paths=N_PATHS)
-    return produit.coupon, produit.greeks(marche, n_paths=N_PATHS), produit.risk_stats(marche, n_paths=N_PATHS)
+if produit == "Autocall Phoenix":
+    col_form, col_resultat = st.columns([2, 3])
 
-
-with tab_ac:
-    col_param, col_resultat = st.columns([1, 2])
-
-    with col_param:
-        st.subheader("Produit")
-        maturite = st.slider("Maturité (années)", 1, 10, 5, key="ac_mat")
-        frequence = st.radio("Observations", ["Trimestrielles", "Semestrielles", "Annuelles"], key="ac_freq")
+    with col_form, st.form("form_ac"):
+        saisie = saisie_marche("ac")
+        st.markdown("**Produit**")
+        c1, c2 = st.columns(2)
+        maturite = c1.slider("Maturité (années)", 1, 10, 5, key="ac_mat")
+        frequence = c2.selectbox("Observations", ["Trimestrielles", "Semestrielles", "Annuelles"], key="ac_freq")
         rappel = st.slider("Barrière de rappel (%)", 70, 120, 100, 5, key="ac_rappel") / 100
         barriere_coupon = st.slider("Barrière de coupon (%)", 40, 100, 70, 5, key="ac_coupon") / 100
         protection = st.slider("Barrière de protection (%)", 30, 100, 60, 5, key="ac_prot") / 100
         memoire = st.checkbox("Effet mémoire", value=True, key="ac_mem")
+        price = st.form_submit_button("Price", type="primary", use_container_width=True)
 
-    params_produit = dict(
-        maturity=maturite,
-        observation_frequency={"Trimestrielles": 4, "Semestrielles": 2, "Annuelles": 1}[frequence],
-        autocall_barrier=rappel,
-        coupon_barrier=barriere_coupon,
-        protection_barrier=protection,
-        memory=memoire,
-    )
-
-    with col_resultat:
-        coupon, greeks, stats = autocall_resultats(params_produit, vars(market), margin)
-        c1, c2, c3 = st.columns(3)
-        c1.metric("Coupon au pair", pct(coupon), help="Coupon annuel qui fait valoir le produit 100 × (1 - marge).")
-        c2.metric("Rappel anticipé", pct(stats["proba_rappel_total"]), help="Probabilité risque-neutre d'un rappel avant maturité.")
-        c3.metric("Durée de vie", help="Durée de vie moyenne du produit.", value=f"{stats['duree_de_vie_moyenne']:.1f} ans".replace(".", ","))
-        g1, g2, g3 = st.columns(3)
-        g1.metric("Delta", f"{greeks['delta']:.3f}", help="Variation du prix pour +1 % de spot.")
-        g2.metric("Gamma", f"{greeks['gamma']:.4f}", help="Variation du delta pour +1 % de spot.")
-        g3.metric("Vega", f"{greeks['vega']:.3f}", help="Variation du prix pour +1 point de vol.")
-        st.caption(f"Monte Carlo sur {N_PATHS:,} trajectoires".replace(",", " ")
-                   + f" — probabilité de perte en capital : {pct(stats['proba_perte_en_capital'])}.")
-
-        # Payoff à maturité, si le produit n'a pas été rappelé avant
+    if price:
+        marche, source_taux = construire_marche(saisie, maturite)
+        frequence_par_an = {"Trimestrielles": 4, "Semestrielles": 2, "Annuelles": 1}[frequence]
+        ac = PhoenixAutocall(maturity=maturite, observation_frequency=frequence_par_an,
+                             autocall_barrier=rappel, coupon_barrier=barriere_coupon,
+                             protection_barrier=protection, memory=memoire)
+        ac.coupon = ac.fair_coupon(marche, saisie["marge"], n_paths=N_PATHS)
+        greeks = ac.greeks(marche, n_paths=N_PATHS)
+        stats = ac.risk_stats(marche, n_paths=N_PATHS)
         perfs = np.linspace(0.2, 1.5, 400)
         remboursement = np.where(perfs >= protection, 100.0, 100.0 * perfs)
-        dernier_coupon = np.where(perfs >= barriere_coupon, 100.0 * coupon / params_produit["observation_frequency"], 0.0)
-        st.pyplot(payoff_chart(
-            perfs,
-            [(remboursement + dernier_coupon, "Remboursement + dernier coupon", "-")],
-            [(protection, "protection"), (barriere_coupon, "coupon")],
-            "À maturité, si le produit n'a pas été rappelé (hors coupons mémorisés)",
-        ))
+        dernier_coupon = np.where(perfs >= barriere_coupon, 100.0 * ac.coupon / frequence_par_an, 0.0)
+        st.session_state["res_ac"] = entete_resultat(
+            marche, source_taux, saisie["marge"], f"Monte Carlo ({nombre(N_PATHS, 0)} trajectoires)") | {
+            "prix": [
+                ("Coupon au pair", pct(ac.coupon), "Coupon annuel qui fait valoir le produit 100 × (1 - marge)."),
+                ("Rappel anticipé", pct(stats["proba_rappel_total"], 1), "Probabilité risque-neutre d'un rappel avant maturité."),
+                ("Durée de vie", f"{nombre(stats['duree_de_vie_moyenne'], 1)} ans", "Durée de vie moyenne du produit."),
+            ],
+            "greeks": [
+                ("Delta", nombre(greeks["delta"], 3), "Variation du prix pour +1 % de spot."),
+                ("Gamma", nombre(greeks["gamma"], 4), "Variation du delta pour +1 % de spot."),
+                ("Vega", nombre(greeks["vega"], 3), "Variation du prix pour +1 point de vol."),
+            ],
+            "stats": [
+                ("Perte en capital", pct(stats["proba_perte_en_capital"], 1), "Probabilité risque-neutre."),
+                ("Remboursement si perte", nombre(stats["remboursement_moyen_si_perte"]), "Moyenne, à maturité."),
+            ],
+            "graphique": payoff_chart(
+                perfs, [(remboursement + dernier_coupon, "Remboursement + dernier coupon", "-")],
+                [(protection, "protection"), (barriere_coupon, "coupon")],
+                "À maturité, si le produit n'a pas été rappelé (hors coupons mémorisés)"),
+        }
+
+    with col_resultat:
+        afficher_resultat("res_ac")

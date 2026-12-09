@@ -2,18 +2,33 @@
 Tests de l'application Streamlit.
 
 AppTest exécute app.py sans navigateur, comme si un utilisateur l'ouvrait,
-et permet de lire ce qui est affiché ou de bouger les curseurs.
+et permet de lire ce qui est affiché, de remplir le formulaire et de cliquer sur « Price ».
+
+Les téléchargements (Yahoo Finance, BCE) sont remplacés par des données fictives :
+les tests passent hors ligne et donnent toujours le même résultat.
 """
 
+import numpy as np
 import pytest
+import streamlit as st
 from streamlit.testing.v1 import AppTest
 
-from pricer import Market, CapitalProtectedNote, BarrierReverseConvertible
+from pricer import market_data, Market, CapitalProtectedNote, BarrierReverseConvertible
+
+ACTION_FICTIVE = {"spot": 50.0, "vol": 0.25, "div_yield": 0.02, "dividendes_12m": 1.0, "date": "2026-12-07"}
+COURBE_FICTIVE = ({0.5: 0.02, 1: 0.025, 5: 0.03, 10: 0.035}, "2026-12-07")
 
 
 @pytest.fixture
-def app():
-    at = AppTest.from_file("app.py", default_timeout=60)
+def donnees_fictives(monkeypatch):
+    monkeypatch.setattr(market_data, "fetch_equity_data", lambda ticker: dict(ACTION_FICTIVE))
+    monkeypatch.setattr(market_data, "fetch_ecb_curve", lambda timeout=10: COURBE_FICTIVE)
+    st.cache_data.clear()  # sinon le cache garderait les données d'un autre test
+
+
+@pytest.fixture
+def app(donnees_fictives):
+    at = AppTest.from_file("app.py", default_timeout=120)
     at.run()
     return at
 
@@ -28,34 +43,82 @@ def en_nombre(texte):
     return float(texte.replace(" %", "").replace(",", ".")) / 100
 
 
-def test_app_se_lance_sans_erreur(app):
+FORMULAIRES = {"form_cpn": "Note à capital garanti", "form_brc": "Reverse convertible",
+               "form_ac": "Autocall Phoenix"}
+
+
+def cliquer_price(at, formulaire):
+    """Choisit le produit puis clique sur « Price » dans son formulaire (form_cpn, form_brc ou form_ac)."""
+    if at.radio(key="produit").value != FORMULAIRES[formulaire]:
+        at.radio(key="produit").set_value(FORMULAIRES[formulaire]).run()
+    bouton = next(b for b in at.button if b.form_id == formulaire)
+    bouton.click().run()
+    assert not at.exception
+
+
+def test_app_se_lance_et_affiche_les_donnees(app):
     assert not app.exception
-    assert len(app.tabs) == 3
+    assert app.radio(key="produit").options == ["Note à capital garanti", "Reverse convertible", "Autocall Phoenix"]
+    tableau = app.dataframe[0].value
+    assert "50,00 €" in tableau["Valeur"].tolist()
+    assert "Yahoo Finance" in tableau["Source"].iloc[0]
+    assert "historique" in app.warning[0].value  # message vol historique / implicite
 
 
-def test_valeurs_par_defaut_coherentes_avec_le_pricer(app):
-    # Paramètres par défaut de la barre latérale
-    market = Market(spot=100, rate=0.03, div_yield=0.02, vol=0.20, funding_spread=0.005)
-
-    participation = CapitalProtectedNote(maturity=5).fair_participation(market, margin=0.01)
-    assert en_nombre(metrique(app, "Participation")) == pytest.approx(participation, abs=1e-4)
-
-    coupon = BarrierReverseConvertible(maturity=1.0).fair_coupon(market, margin=0.01)
-    coupons_affiches = [m.value for m in app.metric if m.label == "Coupon au pair"]
-    assert en_nombre(coupons_affiches[0]) == pytest.approx(coupon, abs=1e-4)
+def test_pas_de_calcul_avant_le_clic(app):
+    assert not any(m.label == "Participation au pair" for m in app.metric)
 
 
-def test_plus_de_vol_donne_un_coupon_plus_eleve(app):
-    """L'investisseur d'une reverse convertible est vendeur de vol."""
-    avant = en_nombre([m.value for m in app.metric if m.label == "Coupon au pair"][0])
-    app.sidebar.slider[2].set_value(35.0).run()  # curseur de volatilité
-    assert not app.exception
-    apres = en_nombre([m.value for m in app.metric if m.label == "Coupon au pair"][0])
-    assert apres > avant
+def test_price_note_capital_garanti(app):
+    cliquer_price(app, "form_cpn")
+    # Même calcul que l'app : taux de la courbe à 5 ans = 3 %, spread 50 bp, marge 1 %
+    marche = Market(spot=50.0, rate=0.03, div_yield=0.02, vol=0.25, funding_spread=0.005)
+    attendu = CapitalProtectedNote(maturity=5).fair_participation(marche, margin=0.01)
+    assert en_nombre(metrique(app, "Participation au pair")) == pytest.approx(attendu, abs=1e-4)
 
 
-def test_cap_augmente_la_participation(app):
-    sans_cap = en_nombre(metrique(app, "Participation"))
-    app.checkbox(key="cpn_avec_cap").check().run()
-    assert not app.exception
-    assert en_nombre(metrique(app, "Participation")) > sans_cap
+def test_taux_interpole_a_la_maturite(app):
+    """Reverse convertible 1 an : le taux doit être celui de la courbe à 1 an (2,5 %)."""
+    cliquer_price(app, "form_brc")
+    marche = Market(spot=50.0, rate=0.025, div_yield=0.02, vol=0.25, funding_spread=0.005)
+    attendu = BarrierReverseConvertible(maturity=1.0).fair_coupon(marche, margin=0.01)
+    assert en_nombre(metrique(app, "Coupon au pair")) == pytest.approx(attendu, abs=1e-4)
+
+
+def test_vol_saisie_a_la_main(app):
+    """La vol modifiée dans le formulaire est bien utilisée : plus de vol, plus de coupon."""
+    cliquer_price(app, "form_brc")
+    coupon_avant = en_nombre(metrique(app, "Coupon au pair"))
+    app.number_input(key="brc_vol_AC.PA").set_value(40.0)
+    cliquer_price(app, "form_brc")
+    assert en_nombre(metrique(app, "Coupon au pair")) > coupon_avant
+
+
+def test_autocall(app):
+    cliquer_price(app, "form_ac")
+    coupon = en_nombre(metrique(app, "Coupon au pair"))
+    assert 0 < coupon < 0.5
+    assert np.isfinite(float(metrique(app, "Delta").replace(",", ".")))
+
+
+def test_app_fonctionne_sans_internet(monkeypatch):
+    """Si Yahoo et la BCE ne répondent pas : valeurs de secours, et l'app ne plante pas."""
+    def erreur(*args, **kwargs):
+        raise OSError("pas de réseau")
+    monkeypatch.setattr(market_data, "fetch_equity_data", erreur)
+    monkeypatch.setattr(market_data, "fetch_ecb_curve", erreur)
+    st.cache_data.clear()
+
+    at = AppTest.from_file("app.py", default_timeout=120)
+    at.run()
+    assert not at.exception
+    assert any("indisponible" in e.value for e in at.sidebar.error)
+    cliquer_price(at, "form_cpn")
+    assert metrique(at, "Participation au pair")
+
+
+def test_le_produit_choisi_reste_affiche_apres_price(app):
+    """Après « Price », on reste sur le produit choisi (bug des onglets st.tabs)."""
+    cliquer_price(app, "form_ac")
+    assert app.radio(key="produit").value == "Autocall Phoenix"
+    assert metrique(app, "Coupon au pair")

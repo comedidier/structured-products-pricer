@@ -1,0 +1,145 @@
+"""
+Données de marché automatiques : spot, vol historique, dividende et taux.
+
+Deux familles de fonctions :
+  - les CALCULS (historical_vol, dividend_yield, interpolate_rate, parse_ecb_csv) :
+    ils prennent des données en entrée et ne vont jamais sur Internet,
+    ce qui permet de les tester hors ligne sur des données fictives ;
+  - les TÉLÉCHARGEMENTS (fetch_equity_data, fetch_ecb_curve, risk_free_rate) :
+    ils récupèrent les données puis appellent les calculs.
+
+Sources :
+  - actions : Yahoo Finance, via la librairie yfinance ;
+  - taux : courbe des taux zéro-coupon de la BCE, construite sur les obligations
+    d'État de la zone euro notées AAA (modèle de Svensson, taux en continu).
+"""
+
+import csv
+import io
+import urllib.request
+from datetime import timedelta
+
+import numpy as np
+
+TRADING_DAYS = 252  # jours de bourse par an
+DEFAULT_RATE = 0.025  # taux utilisé si l'API de la BCE ne répond pas
+
+# Série BCE : YC.B.U2.EUR.4F.G_N_A.SV_C_YM.SR_5Y = taux zéro-coupon 5 ans
+#   B = quotidien, U2 = zone euro, G_N_A = obligations d'État notées AAA,
+#   SV_C_YM = modèle de Svensson, taux composés en continu, SR = spot rate.
+ECB_PILLARS = {"3M": 0.25, "6M": 0.5, "9M": 0.75, "1Y": 1, "2Y": 2, "3Y": 3, "4Y": 4,
+               "5Y": 5, "6Y": 6, "7Y": 7, "8Y": 8, "9Y": 9, "10Y": 10, "15Y": 15}
+ECB_URL = ("https://data-api.ecb.europa.eu/service/data/YC/B.U2.EUR.4F.G_N_A.SV_C_YM."
+           + "+".join("SR_" + p for p in ECB_PILLARS)
+           + "?lastNObservations=1&format=csvdata")
+
+
+# ----------------------------------------------------------------------
+# Calculs (sans Internet)
+# ----------------------------------------------------------------------
+def historical_vol(prices, window=TRADING_DAYS):
+    """
+    Volatilité historique annualisée sur les `window` derniers rendements.
+
+    vol = écart-type des rendements log quotidiens × √252
+    C'est la vol RÉALISÉE dans le passé, pas la vol implicite cotée sur les options.
+    """
+    prices = np.asarray(prices, dtype=float)
+    log_returns = np.diff(np.log(prices))[-window:]
+    if len(log_returns) < 2:
+        raise ValueError("Pas assez de cours pour calculer une volatilité")
+    return float(log_returns.std(ddof=1) * np.sqrt(TRADING_DAYS))
+
+
+def dividend_yield(dividends, spot, as_of):
+    """
+    Taux de dividende continu à partir des dividendes des 12 derniers mois.
+
+    dividends : série pandas (index = dates de détachement, valeurs = montants par action)
+    Rendement discret : D / S. Converti en taux continu : q = ln(1 + D / S),
+    pour être cohérent avec la convention du pricer (S_T contient e^(-qT)).
+    """
+    debut = as_of - timedelta(days=365)
+    total = dividends[(dividends.index > debut) & (dividends.index <= as_of)].sum()
+    return float(np.log(1 + total / spot)), float(total)
+
+
+def interpolate_rate(curve, maturity):
+    """
+    Taux de la courbe à une maturité donnée, par interpolation linéaire.
+
+    curve : dictionnaire {maturité en années: taux}.
+    Au-delà des maturités connues, on garde le taux le plus proche (extrapolation plate).
+    """
+    maturities = sorted(curve)
+    return float(np.interp(maturity, maturities, [curve[m] for m in maturities]))
+
+
+def parse_ecb_csv(text):
+    """
+    Lit la réponse CSV de l'API de la BCE.
+    Renvoie ({maturité en années: taux décimal}, date de la courbe 'AAAA-MM-JJ').
+    """
+    curve, dates = {}, set()
+    for ligne in csv.DictReader(io.StringIO(text)):
+        pilier = ligne["DATA_TYPE_FM"].removeprefix("SR_")
+        if pilier in ECB_PILLARS and ligne["OBS_VALUE"]:
+            curve[ECB_PILLARS[pilier]] = float(ligne["OBS_VALUE"]) / 100  # la BCE publie en %
+            dates.add(ligne["TIME_PERIOD"])
+    if not curve:
+        raise ValueError("Réponse de la BCE vide ou illisible")
+    return curve, max(dates)
+
+
+# ----------------------------------------------------------------------
+# Téléchargements
+# ----------------------------------------------------------------------
+def fetch_equity_data(ticker):
+    """
+    Spot, vol historique 1 an et dividende d'une action, via Yahoo Finance.
+    Lève une exception si les données sont indisponibles (pas de réseau, ticker inconnu).
+    """
+    import yfinance as yf  # importé ici : les calculs ci-dessus n'en ont pas besoin
+
+    histo = yf.Ticker(ticker).history(period="13mo", auto_adjust=False)
+    # Yahoo renvoie parfois une dernière ligne sans cours (séance pas encore clôturée,
+    # donnée corrigée) : on l'enlève, sinon le spot et la vol vaudraient NaN.
+    histo = histo.dropna(subset=["Close", "Adj Close"])
+    if histo.empty:
+        raise ValueError(f"Aucune donnée Yahoo Finance pour {ticker}")
+
+    derniere_date = histo.index[-1]
+    spot = float(histo["Close"].iloc[-1])  # dernier cours de clôture réel
+    # Vol sur les cours AJUSTÉS des dividendes : sinon chaque détachement
+    # ressemblerait à une baisse du cours et gonflerait la vol.
+    vol = historical_vol(histo["Adj Close"])
+    q, total_div = dividend_yield(histo["Dividends"], spot, derniere_date)
+    return {
+        "spot": spot,
+        "vol": vol,
+        "div_yield": q,
+        "dividendes_12m": total_div,
+        "date": derniere_date.date().isoformat(),
+    }
+
+
+def fetch_ecb_curve(timeout=10):
+    """Courbe des taux AAA de la BCE : ({maturité: taux}, date)."""
+    requete = urllib.request.Request(ECB_URL, headers={"Accept": "text/csv"})
+    with urllib.request.urlopen(requete, timeout=timeout) as reponse:
+        return parse_ecb_csv(reponse.read().decode("utf-8"))
+
+
+def risk_free_rate(maturity, curve=None):
+    """
+    Taux sans risque à la maturité du produit.
+    Renvoie (taux, source). Si la courbe n'est pas disponible : DEFAULT_RATE.
+    """
+    if curve is None:
+        try:
+            curve, date = fetch_ecb_curve()
+        except Exception:
+            return DEFAULT_RATE, "taux par défaut (API BCE indisponible)"
+    else:
+        curve, date = curve
+    return interpolate_rate(curve, maturity), f"courbe AAA de la BCE du {date}"

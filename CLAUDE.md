@@ -13,10 +13,12 @@ Côme débute en Python : explique ce que tu fais, en français, et privilégie 
 - `pricer/black_scholes.py` : prix et greeks Black-Scholes (dividende continu).
 - `pricer/monte_carlo.py` : simulation GBM, pricing européen Monte Carlo.
 - `pricer/market.py` : dataclass `Market` (spot, rate, div_yield, vol, funding_spread).
+- `pricer/market_data.py` : données de marché automatiques. Calculs purs (vol historique, dividende, interpolation de la courbe) séparés des téléchargements (yfinance, API BCE) pour être testés hors ligne.
+- `pricer/data/cac40.py` : composition du CAC 40 (nom, ticker Yahoo). À mettre à jour à chaque révision trimestrielle d'Euronext.
 - `pricer/barriers.py` : puts down-and-in (continu avec correction BGK, et européen).
 - `pricer/products/` : `CapitalProtectedNote`, `BarrierReverseConvertible`, `PhoenixAutocall`.
 - `demo*.py` : une démo par produit, qui génère les graphiques de `images/`.
-- `app.py` : application Streamlit, un onglet par produit (`streamlit run app.py`), testée dans `tests/test_app.py`.
+- `app.py` : application Streamlit (`streamlit run app.py`) : choix du sous-jacent, données de marché, un formulaire par produit et bouton « Price ». Testée dans `tests/test_app.py` avec des données fictives (pas d'Internet dans les tests).
 
 ## Conventions financières
 - Taux en continu, vol annuelle, maturités en années.

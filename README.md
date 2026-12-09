@@ -14,16 +14,36 @@ Pricer de produits structurés en Python : formules fermées de Black-Scholes et
 - [x] Pricing au pair (participation ou coupon qui fait valoir le produit 100 % moins la marge)
 - [x] Greeks de l'autocall par bump & reprice (avec common random numbers)
 - [x] Interface Streamlit
+- [x] Données de marché automatiques sur les actions du CAC 40 (Yahoo Finance, courbe des taux BCE)
 
 ## Application
 
-Une application Streamlit permet de structurer chaque produit en direct : curseurs pour les paramètres de marché et du produit, prix ou coupon au pair, greeks et graphique du payoff.
+L'application Streamlit fonctionne comme un pricer de desk :
+
+1. on choisit le sous-jacent parmi les actions du CAC 40 ;
+2. les données de marché sont téléchargées automatiquement et affichées avec leur source et leur date ;
+3. on règle les paramètres du produit (et, si besoin, on corrige à la main les données de marché) ;
+4. le calcul ne se lance qu'au clic sur **Price** : coupon ou participation au pair, greeks, probabilités, heure du pricing et nombre de simulations.
 
 ![Application Streamlit](images/app.png)
 
 ```bash
 streamlit run app.py
 ```
+
+## Données de marché
+
+| Paramètre | Calcul | Source |
+|---|---|---|
+| Spot | dernier cours de clôture | Yahoo Finance (`yfinance`) |
+| Volatilité | écart-type des rendements log quotidiens sur 1 an × √252, sur les cours ajustés des dividendes | Yahoo Finance |
+| Dividende | dividendes des 12 derniers mois / spot, converti en taux continu : $q = \ln(1 + D/S)$ | Yahoo Finance |
+| Taux sans risque | taux zéro-coupon interpolé linéairement à la maturité du produit | [BCE](https://data.ecb.europa.eu/) : courbe des obligations d'État AAA de la zone euro (série `YC.B.U2.EUR.4F.G_N_A.SV_C_YM.SR_*`, modèle de Svensson, taux continus) |
+| Spread de l'émetteur | 50 bp par défaut | saisie manuelle |
+
+Les données sont mises en cache une heure. Si Yahoo Finance ou la BCE ne répondent pas, l'application utilise des valeurs de secours (taux par défaut de 2,5 %) et le signale ; toutes les valeurs restent modifiables à la main.
+
+La liste des 40 sociétés est dans `pricer/data/cac40.py` : c'est la composition en vigueur depuis la révision du 22 décembre 2025. Euronext révise l'indice chaque trimestre, la liste est donc à mettre à jour. ArcelorMittal n'a pas de cotation parisienne sur Yahoo Finance : on utilise sa cotation d'Amsterdam (`MT.AS`).
 
 ## Le modèle
 
@@ -104,7 +124,9 @@ python demo_autocall.py            # structuration d'un autocall Phoenix
 ```
 app.py                 # application Streamlit
 pricer/
-├── market.py          # données de marché
+├── market.py          # objet Market (spot, taux, dividende, vol, spread)
+├── market_data.py     # téléchargement et calcul des données de marché
+├── data/cac40.py      # composition du CAC 40
 ├── black_scholes.py   # formules fermées + greeks
 ├── monte_carlo.py     # simulation GBM + pricing européen
 ├── barriers.py        # puts down-and-in en formule fermée
@@ -119,6 +141,10 @@ demo.py                # démo et graphique de convergence
 ## Limites actuelles
 
 - Volatilité constante : pas de smile de volatilité.
-- Taux et dividendes constants.
+- **Volatilité historique, pas implicite** : la vol réalisée sur un an n'est pas celle que cotent les options. Un desk utiliserait la surface de vol implicite (qui dépend du strike et de la maturité) : les prix de l'application sont indicatifs.
+- Dividende estimé sur les 12 derniers mois : un desk utiliserait les dividendes futurs anticipés (futures sur dividendes, consensus des analystes).
+- Taux et dividendes constants sur la durée du produit : le taux est celui de la courbe à la maturité, sans structure par terme dans la simulation.
+- Taux sans risque sur la courbe des États AAA : les banques actualisent plutôt sur la courbe €STR (OIS).
+- Données Yahoo Finance gratuites, sans garantie : cours parfois manquants ou corrigés après coup.
 - Un seul sous-jacent : les produits worst-of sur panier nécessiteront une simulation corrélée.
 - Autocall : pas de barrière de rappel dégressive (step-down) ni de période de non-rappel pour l'instant.
