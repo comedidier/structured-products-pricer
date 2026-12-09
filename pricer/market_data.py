@@ -34,6 +34,19 @@ ECB_URL = ("https://data-api.ecb.europa.eu/service/data/YC/B.U2.EUR.4F.G_N_A.SV_
            + "?lastNObservations=1&format=csvdata")
 
 
+# Courbe du Trésor américain : taux « par » quotidiens, en %, base semestrielle (bond-equivalent)
+TREASURY_URL = ("https://home.treasury.gov/resource-center/data-chart-center/interest-rates/"
+                "daily-treasury-rates.csv/{annee}/all?type=daily_treasury_yield_curve"
+                "&field_tdr_date_value={annee}&page&_format=csv")
+TREASURY_PILLARS = {"1 Mo": 1 / 12, "1.5 Month": 1.5 / 12, "2 Mo": 2 / 12, "3 Mo": 0.25, "4 Mo": 4 / 12,
+                    "6 Mo": 0.5, "1 Yr": 1, "2 Yr": 2, "3 Yr": 3, "5 Yr": 5, "7 Yr": 7, "10 Yr": 10,
+                    "20 Yr": 20, "30 Yr": 30}
+# Secours Yahoo pour l'USD : rendements des T-bills 13 semaines, Treasuries 5 et 10 ans (en %)
+YAHOO_USD_RATES = {"^IRX": 0.25, "^FVX": 5, "^TNX": 10}
+# Devises avec une courbe téléchargée automatiquement ; les autres : taux saisi à la main
+CURVE_SOURCES = {"EUR": "BCE — courbe AAA", "USD": "Trésor américain"}
+
+
 # ----------------------------------------------------------------------
 # Calculs (sans Internet)
 # ----------------------------------------------------------------------
@@ -180,6 +193,81 @@ def choose_spot(last_price, last_time, close, close_date):
     return float(last_price), "dernier cours", last_time
 
 
+def semiannual_to_continuous(rate):
+    """Taux à composition semestrielle (convention des Treasuries) -> taux continu : 2 ln(1 + y/2)."""
+    return 2 * np.log(1 + rate / 2)
+
+
+def parse_treasury_csv(text):
+    """
+    CSV du Trésor américain -> ({maturité en années: taux continu}, date ISO) pour le jour le plus récent.
+    Les taux publiés sont en %, à composition semestrielle : on les convertit en taux continus.
+    """
+    lignes = list(csv.DictReader(io.StringIO(text)))
+    if not lignes:
+        raise ValueError("courbe du Trésor vide")
+
+    def date_iso(ligne):
+        mois, jour, annee = ligne["Date"].split("/")
+        return f"{annee}-{mois}-{jour}"
+
+    derniere = max(lignes, key=date_iso)  # le fichier est trié, mais on ne s'y fie pas
+    curve = {maturite: float(semiannual_to_continuous(float(derniere[colonne]) / 100))
+             for colonne, maturite in TREASURY_PILLARS.items() if derniere.get(colonne)}
+    if not curve:
+        raise ValueError("courbe du Trésor sans taux")
+    return curve, date_iso(derniere)
+
+
+def fx_ticker(underlying_currency, product_currency):
+    """
+    Ticker Yahoo du taux de change exprimé en DEVISE DU PRODUIT PAR UNITÉ DE DEVISE DU SOUS-JACENT.
+    Ex : Apple (USD) payé en EUR -> "USDEUR=X" = nombre d'euros pour 1 dollar (l'inverse de EURUSD=X).
+    C'est ce sens qui entre dans la correction quanto : attention, c'est l'erreur classique.
+    """
+    return f"{underlying_currency}{product_currency}=X"
+
+
+def quanto_parameters(stock_prices, fx_prices, window=TRADING_DAYS):
+    """
+    Corrélation et vol du change pour la correction quanto, sur les rendements log quotidiens.
+
+    stock_prices : cours de l'action, en devise locale (pd.Series indexée par dates)
+    fx_prices    : taux de change en devise du produit par unité de devise du sous-jacent
+    Les deux marchés n'ont pas les mêmes jours fériés : on aligne d'abord les dates et on ne garde
+    que les jours communs. Renvoie (rho, vol_fx, nombre de rendements utilisés).
+    """
+    import pandas as pd
+
+    def par_date(series):
+        series = series.dropna()
+        index = series.index
+        if getattr(index, "tz", None) is not None:
+            index = index.tz_localize(None)
+        series = pd.Series(series.to_numpy(), index=pd.DatetimeIndex(index).normalize())
+        return series[~series.index.duplicated(keep="last")]
+
+    communs = pd.concat([par_date(stock_prices), par_date(fx_prices)], axis=1, join="inner").tail(window + 1)
+    rendements = np.log(communs).diff().dropna()
+    if len(rendements) < 20:
+        raise ValueError("pas assez de dates communes entre l'action et le change")
+    rho = float(rendements.iloc[:, 0].corr(rendements.iloc[:, 1]))
+    vol_fx = float(rendements.iloc[:, 1].std(ddof=1) * np.sqrt(TRADING_DAYS))
+    return rho, vol_fx, len(rendements)
+
+
+def quanto_div_yield(div_yield, rate_underlying, rate_product, rho, vol, vol_fx):
+    """
+    Dividende « quanto-ajusté » q' pour pricer un produit quanto avec les formules habituelles.
+
+    Dans la devise du produit, le drift du sous-jacent est r_sous-jacent - q - rho × vol × vol_fx,
+    et les flux sont actualisés au taux de la devise du produit. Avec Market(rate=r_produit,
+    div_yield=q'), le drift r_produit - q' vaut exactement ce drift si :
+        q' = q + r_produit - r_sous-jacent + rho × vol × vol_fx
+    """
+    return div_yield + rate_product - rate_underlying + rho * vol * vol_fx
+
+
 # ----------------------------------------------------------------------
 # Téléchargements
 # ----------------------------------------------------------------------
@@ -275,3 +363,66 @@ def risk_free_rate(maturity, curve=None):
     else:
         curve, date = curve
     return interpolate_rate(curve, maturity), f"courbe AAA de la BCE du {date}"
+
+
+def fetch_treasury_curve(timeout=10, today=None):
+    """Courbe du Trésor américain : ({maturité: taux continu}, date). Début janvier : fichier de l'année d'avant."""
+    from datetime import date as Date
+
+    annee = (today or Date.today()).year
+    for a in (annee, annee - 1):
+        requete = urllib.request.Request(TREASURY_URL.format(annee=a), headers={"Accept": "text/csv"})
+        with urllib.request.urlopen(requete, timeout=timeout) as reponse:
+            texte = reponse.read().decode("utf-8")
+        try:
+            return parse_treasury_csv(texte)
+        except ValueError:
+            continue
+    raise ValueError("courbe du Trésor indisponible")
+
+
+def fetch_yahoo_usd_curve():
+    """Secours USD : ^IRX (3 mois), ^FVX (5 ans), ^TNX (10 ans), en %, convertis en taux continus."""
+    import yfinance as yf
+
+    curve, date = {}, None
+    for ticker, maturite in YAHOO_USD_RATES.items():
+        histo = yf.Ticker(ticker).history(period="10d")["Close"].dropna()
+        if not histo.empty:
+            curve[maturite] = float(semiannual_to_continuous(histo.iloc[-1] / 100))
+            date = histo.index[-1].date().isoformat()
+    if not curve:
+        raise ValueError("taux USD Yahoo indisponibles")
+    return curve, date
+
+
+def fetch_curve(currency):
+    """
+    Courbe de taux sans risque d'une devise : (courbe, date, source), ou None si aucune source
+    automatique (GBP, CHF... : taux à saisir à la main).
+    """
+    if currency == "EUR":
+        curve, date = fetch_ecb_curve()
+        return curve, date, "courbe AAA de la BCE"
+    if currency == "USD":
+        try:
+            curve, date = fetch_treasury_curve()
+            return curve, date, "courbe du Trésor américain"
+        except Exception:
+            curve, date = fetch_yahoo_usd_curve()
+            return curve, date, "taux Yahoo ^IRX / ^FVX / ^TNX"
+    return None
+
+
+def fetch_quanto_data(ticker, underlying_currency, product_currency):
+    """Corrélation action / change et vol du change, sur 1 an de clôtures (pour un produit quanto)."""
+    import yfinance as yf
+
+    action = yf.Ticker(ticker).history(period="13mo", auto_adjust=False)["Adj Close"]
+    paire = fx_ticker(underlying_currency, product_currency)
+    change = yf.Ticker(paire).history(period="13mo")["Close"]
+    if action.dropna().empty or change.dropna().empty:
+        raise ValueError(f"historique indisponible pour {ticker} ou {paire}")
+    rho, vol_fx, n_jours = quanto_parameters(action, change)
+    return {"rho": rho, "vol_fx": vol_fx, "jours": n_jours, "paire": paire,
+            "date": change.dropna().index[-1].date().isoformat()}

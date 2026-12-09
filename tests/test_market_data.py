@@ -333,3 +333,120 @@ def test_telechargement_cloture_si_fast_info_echoue(monkeypatch):
     assert donnees["source_spot"] == "clôture"
     assert donnees["spot"] == pytest.approx(donnees["cloture"])
     assert donnees["heure_spot"] is None
+
+
+# ----------------------------------------------------------------------
+# Étape 7 : courbes par devise et quanto
+# ----------------------------------------------------------------------
+TREASURY_CSV = (
+    'Date,"1 Mo","1.5 Month","2 Mo","3 Mo","4 Mo","6 Mo","1 Yr","2 Yr","3 Yr","5 Yr","7 Yr","10 Yr","20 Yr","30 Yr"\n'
+    "12/07/2026,4.28,4.32,4.36,4.37,4.46,4.54,4.68,4.79,4.78,4.84,4.91,5.01,5.41,5.37\n"
+    "12/08/2026,4.29,4.32,4.36,4.37,4.47,4.54,4.71,4.83,4.81,4.85,4.92,5.01,5.42,5.38\n"
+)
+
+
+def test_taux_semestriel_en_continu():
+    # 4,85 % semestriel = (1 + 0,02425)^2 sur un an = e^(r) avec r = 2 ln(1,02425)
+    assert md.semiannual_to_continuous(0.0485) == pytest.approx(2 * np.log(1.02425))
+    assert md.semiannual_to_continuous(0.0485) < 0.0485  # le continu est toujours un peu plus bas
+    assert md.semiannual_to_continuous(0.0) == 0.0
+
+
+def test_lecture_courbe_du_tresor():
+    curve, date = md.parse_treasury_csv(TREASURY_CSV)
+    assert date == "2026-12-08"  # le jour le plus récent, même s'il n'est pas en tête du fichier
+    assert curve[5] == pytest.approx(md.semiannual_to_continuous(0.0485))
+    assert curve[0.25] == pytest.approx(md.semiannual_to_continuous(0.0437))
+    assert len(curve) == 14
+    assert md.interpolate_rate(curve, 4) == pytest.approx((curve[3] + curve[5]) / 2)
+
+
+def test_courbe_du_tresor_vide_refusee():
+    with pytest.raises(ValueError):
+        md.parse_treasury_csv('Date,"1 Mo"\n')
+
+
+def test_courbe_par_devise(monkeypatch):
+    monkeypatch.setattr(md, "fetch_ecb_curve", lambda: ({1: 0.02}, "2026-12-07"))
+    monkeypatch.setattr(md, "fetch_treasury_curve", lambda: ({1: 0.045}, "2026-12-08"))
+    assert md.fetch_curve("EUR") == ({1: 0.02}, "2026-12-07", "courbe AAA de la BCE")
+    assert md.fetch_curve("USD") == ({1: 0.045}, "2026-12-08", "courbe du Trésor américain")
+    assert md.fetch_curve("GBP") is None and md.fetch_curve("CHF") is None  # taux à saisir à la main
+
+
+def test_courbe_usd_secours_yahoo(monkeypatch):
+    def tresor_en_panne():
+        raise OSError("site du Trésor indisponible")
+    monkeypatch.setattr(md, "fetch_treasury_curve", tresor_en_panne)
+    monkeypatch.setattr(md, "fetch_yahoo_usd_curve", lambda: ({0.25: 0.042, 5: 0.047}, "2026-12-08"))
+    assert md.fetch_curve("USD")[2] == "taux Yahoo ^IRX / ^FVX / ^TNX"
+
+
+def test_sens_du_taux_de_change():
+    """Apple (USD) payé en EUR : EUR par USD = USDEUR=X, l'inverse de EURUSD=X."""
+    assert md.fx_ticker("USD", "EUR") == "USDEUR=X"
+    assert md.fx_ticker("CHF", "EUR") == "CHFEUR=X"
+
+
+def _series(valeurs, dates):
+    return pd.Series(valeurs, index=pd.DatetimeIndex(dates))
+
+
+def test_parametres_quanto_alignement_des_dates():
+    """
+    L'action et le change n'ont pas les mêmes jours ouvrés : seuls les jours communs comptent.
+    Un jour où seul le change cote ne doit pas créer de rendement fictif.
+    """
+    rng = np.random.default_rng(0)
+    jours = pd.bdate_range("2025-06-01", periods=300)
+    r_fx = 0.005 * rng.standard_normal(300)
+    r_action = 0.6 * r_fx / 0.005 * 0.01 + 0.008 * rng.standard_normal(300)  # corrélé au change
+    change = _series(np.exp(np.cumsum(r_fx)), jours)
+    action = _series(100 * np.exp(np.cumsum(r_action)), jours)
+    # Jours fériés de la bourse : on retire 10 jours de l'action seulement
+    action_feriee = action.drop(jours[100:110])
+    rho, vol_fx, n = md.quanto_parameters(action_feriee, change)
+    assert n == 252  # fenêtre d'un an sur les dates communes
+    assert 0.4 < rho < 0.9
+    assert vol_fx == pytest.approx(0.005 * np.sqrt(252), rel=0.15)
+
+
+def test_parametres_quanto_fuseaux_horaires_differents():
+    """Yahoo date l'action à New York et le change à Londres : on compare les dates, pas les heures."""
+    jours = pd.bdate_range("2026-01-01", periods=60)
+    rng = np.random.default_rng(1)
+    r = 0.01 * rng.standard_normal(60)
+    action = pd.Series(np.exp(np.cumsum(r)), index=jours.tz_localize("America/New_York"))
+    change = pd.Series(np.exp(np.cumsum(r)), index=(jours + pd.Timedelta(hours=1)).tz_localize("Europe/London"))
+    rho, _, n = md.quanto_parameters(action, change)
+    assert n == 59 and rho == pytest.approx(1.0)
+
+
+def test_parametres_quanto_trop_peu_de_dates():
+    jours = pd.bdate_range("2026-01-01", periods=10)
+    with pytest.raises(ValueError, match="dates communes"):
+        md.quanto_parameters(_series(np.arange(1, 11.0), jours), _series(np.arange(1, 11.0), jours))
+
+
+def test_dividende_quanto_drift():
+    """Le drift en devise du produit vaut r_sous-jacent - q - rho × vol × vol_fx."""
+    q, r_usd, r_eur, rho, vol, vol_fx = 0.005, 0.047, 0.025, 0.3, 0.25, 0.08
+    q_quanto = md.quanto_div_yield(q, r_usd, r_eur, rho, vol, vol_fx)
+    assert r_eur - q_quanto == pytest.approx(r_usd - q - rho * vol * vol_fx)
+
+
+@pytest.mark.parametrize("rho, vol_fx", [(0.0, 0.08), (0.3, 0.0)])
+def test_quanto_sans_correlation_ou_sans_vol_fx_seul_l_ecart_de_taux(rho, vol_fx):
+    """Avec rho = 0 ou vol_fx = 0, seul l'écart de taux joue : q' = q + r_produit - r_sous-jacent."""
+    assert md.quanto_div_yield(0.01, 0.047, 0.025, rho, 0.25, vol_fx) == pytest.approx(0.01 + 0.025 - 0.047)
+
+
+def test_quanto_sens_de_la_correction():
+    """
+    rho > 0 : l'action monte quand le dollar s'apprécie contre l'euro. Payé en euros sans
+    conversion, l'investisseur ne profite pas de ce change favorable : le drift BAISSE.
+    """
+    sans = md.quanto_div_yield(0.01, 0.047, 0.025, 0.0, 0.25, 0.08)
+    positif = md.quanto_div_yield(0.01, 0.047, 0.025, 0.5, 0.25, 0.08)
+    negatif = md.quanto_div_yield(0.01, 0.047, 0.025, -0.5, 0.25, 0.08)
+    assert negatif < sans < positif  # q' plus grand = drift plus petit

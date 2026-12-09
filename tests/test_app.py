@@ -146,10 +146,15 @@ def test_recherche_d_un_sous_jacent(app, monkeypatch):
         "VOD · NASDAQ · USD — Vodafone Group",
     ]
     assert "1,08 GBP" in app.dataframe[0].value["Valeur"].tolist()
-    # Sous-jacent hors zone euro : avertissement sur le taux
-    assert any("taux en euros" in w.value for w in app.warning)
+    # Sous-jacent en GBP, produit en GBP : pas de courbe automatique, le taux est à saisir
+    assert any("Pas de courbe de taux automatique en GBP" in w.value for w in app.warning)
+    cliquer_price(app, "form_cpn")
+    assert any("Taux sans risque GBP manquant" in e.value for e in app.error)
+    assert not app.metric
+    app.number_input(key="cpn_taux").set_value(4.0)
     cliquer_price(app, "form_cpn")
     assert metrique(app, "Participation au pair")
+    assert any("saisie manuelle" in c.value for c in app.caption)
 
 
 def test_recherche_sans_resultat(app, monkeypatch):
@@ -276,3 +281,68 @@ def test_autocall_best_strike(app):
     cliquer_price(app, "form_ac")
     assert any("avant la première date" in e.value for e in app.error)
     assert not app.metric
+
+
+
+# --- Étape 7 : devises et quanto ------------------------------------------------------
+COURBE_USD = ({0.5: 0.044, 1: 0.045, 5: 0.047, 10: 0.049}, "2026-12-08")
+RESULTAT_APPLE = [{"ticker": "AAPL", "nom": "Apple Inc.", "place": "NASDAQ", "devise": "USD", "devise_cotation": "USD"}]
+
+
+@pytest.fixture
+def app_apple(app, monkeypatch):
+    """Apple (USD) choisi par la recherche, courbe du Trésor et données quanto fictives."""
+    monkeypatch.setattr(market_data, "search_underlyings", lambda requete: RESULTAT_APPLE)
+    monkeypatch.setattr(market_data, "fetch_equity_data",
+                        lambda ticker: dict(ACTION_FICTIVE, spot=200.0, devise="USD", devise_cotation="USD"))
+    monkeypatch.setattr(market_data, "fetch_treasury_curve", lambda: COURBE_USD)
+    monkeypatch.setattr(market_data, "fetch_quanto_data", lambda t, d, p: {
+        "rho": 0.3, "vol_fx": 0.08, "jours": 252, "paire": "USDEUR=X", "date": "2026-12-08"})
+    st.cache_data.clear()
+    app.radio(key="mode_sous_jacent").set_value("Recherche").run()
+    app.text_input(key="requete").input("apple").run()
+    assert not app.exception
+    return app
+
+
+def test_sous_jacent_usd_courbe_du_tresor(app_apple):
+    """Produit en USD : courbe du Trésor, pas d'avertissement de taux, pricing au taux USD à 5 ans."""
+    tableau = app_apple.dataframe[0].value
+    assert "Taux sans risque USD" in tableau["Paramètre"].tolist()
+    assert "courbe du Trésor américain" in tableau["Source"].tolist()
+    assert not any("Pas de courbe" in w.value for w in app_apple.warning)
+    cliquer_price(app_apple, "form_cpn")
+    marche = Market(spot=200.0, rate=0.047, div_yield=0.02, vol=0.25, funding_spread=0.005)
+    attendu = CapitalProtectedNote(maturity=5).fair_participation(marche, margin=0.01)
+    assert en_nombre(metrique(app_apple, "Participation au pair")) == pytest.approx(attendu, abs=1e-4)
+
+
+def test_produit_quanto_en_eur(app_apple):
+    """
+    Apple payé en EUR : actualisation au taux EUR, dividende quanto-ajusté
+    q' = q + r_EUR - r_USD + rho × vol × vol_fx.
+    """
+    app_apple.radio(key="devise_produit_USD").set_value("EUR").run()
+    assert not app_apple.exception
+    parametres = app_apple.dataframe[0].value["Paramètre"].tolist()
+    assert {"Taux sans risque EUR", "Taux sans risque USD", "Corrélation action / change",
+            "Vol du change"} <= set(parametres)
+    assert any("quanto" in i.value for i in app_apple.info)
+    cliquer_price(app_apple, "form_cpn")
+    r_eur, r_usd = 0.03, 0.047  # courbes fictives à 5 ans
+    q_quanto = market_data.quanto_div_yield(0.02, r_usd, r_eur, 0.3, 0.25, 0.08)
+    marche = Market(spot=200.0, rate=r_eur, div_yield=q_quanto, vol=0.25, funding_spread=0.005)
+    attendu = CapitalProtectedNote(maturity=5).fair_participation(marche, margin=0.01)
+    assert en_nombre(metrique(app_apple, "Participation au pair")) == pytest.approx(attendu, abs=1e-4)
+    assert any("quanto : taux USD" in c.value for c in app_apple.caption)
+
+
+def test_quanto_rho_saisi_a_la_main(app_apple):
+    """rho et la vol du change sont modifiables ; rho = 0 : seul l'écart de taux joue."""
+    app_apple.radio(key="devise_produit_USD").set_value("EUR").run()
+    app_apple.number_input(key="cpn_rho_AAPL").set_value(0.0)
+    cliquer_price(app_apple, "form_cpn")
+    q_quanto = 0.02 + 0.03 - 0.047
+    marche = Market(spot=200.0, rate=0.03, div_yield=q_quanto, vol=0.25, funding_spread=0.005)
+    attendu = CapitalProtectedNote(maturity=5).fair_participation(marche, margin=0.01)
+    assert en_nombre(metrique(app_apple, "Participation au pair")) == pytest.approx(attendu, abs=1e-4)

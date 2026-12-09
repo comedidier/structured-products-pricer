@@ -95,7 +95,7 @@ Les étapes sont classées de la plus simple à la plus avancée.
   - le niveau de référence est toujours ≤ le cours au début de la période ;
   - `simulate_gbm_on_grid` avec une grille régulière donne les mêmes résultats que `simulate_gbm`.
 
-## Étape 7 : devises (EUR, USD, GBP, CHF)
+## Étape 7 : devises (EUR, USD, GBP, CHF) ✅ fait
 
 **7a. Produit dans la devise du sous-jacent** (Apple → USD, Nestlé → CHF) : il faut seulement la courbe de taux de cette devise.
 - EUR : courbe BCE (déjà en place).

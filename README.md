@@ -22,6 +22,7 @@ Pricer de produits structurés en Python : formules fermées de Black-Scholes et
 - [x] Effet airbag sur l'autocall (perte calculée depuis la barrière de protection)
 - [x] Barrière de protection de l'autocall observée à maturité ou chaque jour
 - [x] Autocall : date de strike dans le futur et best strike (lookback)
+- [x] Devises : courbe de taux par devise (EUR, USD) et produits quanto
 
 ## Application
 
@@ -150,6 +151,22 @@ Exemple sur Accor (Phoenix 5 ans, coupon 70 %, protection 60 %) : coupon au pair
 
 Exemple sur Accor (Phoenix 5 ans trimestriel, coupon 70 %, protection 60 %) : coupon au pair de 6,7 % avec 2 mois de best strike quotidien, contre 10,9 % sans ; probabilité de perte de 4,3 % contre 12,8 %.
 
+## Devises et produits quanto
+
+**Produit dans la devise du sous-jacent** : le taux sans risque vient de la courbe de cette devise.
+
+| Devise | Source | Remarque |
+|---|---|---|
+| EUR | courbe AAA de la BCE | taux zéro-coupon, continus |
+| USD | courbe du Trésor américain (CSV quotidien de home.treasury.gov) ; secours Yahoo `^IRX`, `^FVX`, `^TNX` | taux « par » à composition semestrielle, convertis en continu : 2 ln(1 + y/2) |
+| GBP, CHF | aucune source automatique | taux à saisir à la main ; le pricing est bloqué tant qu'il manque |
+
+**Produit quanto** (ex. autocall sur Apple payé en EUR) : la performance est calculée en devise locale et payée en euros, sans conversion. Le drift du sous-jacent devient r(USD) − q − ρ σ σ_FX, et les flux sont actualisés en EUR. Plutôt que de modifier les produits, on passe un dividende « quanto-ajusté » q' = q + r(EUR) − r(USD) + ρ σ σ_FX : les formules et le Monte Carlo existants donnent alors le bon prix.
+
+ρ et σ_FX sont calculés sur un an de rendements quotidiens, après alignement des dates (jours fériés différents), avec le change exprimé en **devise du produit par unité de devise du sous-jacent** : `USDEUR=X` (euros pour 1 dollar), l'inverse de `EURUSD=X`.
+
+Exemple (note à capital garanti 5 ans sur Apple) : participation au pair de 72,0 % en USD, contre 45,3 % en EUR quanto. L'essentiel vient de l'écart de taux (3,0 % en EUR contre 4,8 % en USD) : le zéro-coupon coûte plus cher en euros et laisse moins pour les options.
+
 ## Installation
 
 ```bash
@@ -189,5 +206,6 @@ demo.py                # démo et graphique de convergence
 - Taux et dividendes constants sur la durée du produit : le taux est celui de la courbe à la maturité, sans structure par terme dans la simulation.
 - Taux sans risque sur la courbe des États AAA : les banques actualisent plutôt sur la courbe €STR (OIS).
 - **Une seule courbe de taux, en euros** : pour une action cotée dans une autre devise (USD, GBP, CHF...), l'application le signale et il faut saisir le taux de cette devise à la main.
+- Courbe USD : taux « par » du Trésor, et non taux zéro-coupon (écart faible). Pas de courbe automatique en GBP ni en CHF.
 - Données Yahoo Finance gratuites, sans garantie : cours **différés** (environ 15 minutes), parfois manquants ou corrigés après coup.
 - Un seul sous-jacent : les produits worst-of sur panier nécessiteront une simulation corrélée.

@@ -126,9 +126,15 @@ def recherche(requete):
     return market_data.search_underlyings(requete)
 
 
-@st.cache_data(ttl=3600, show_spinner="Téléchargement de la courbe des taux (BCE)…")
-def courbe_bce():
-    return market_data.fetch_ecb_curve()
+@st.cache_data(ttl=3600, show_spinner="Téléchargement de la courbe des taux…")
+def courbe_devise(devise_courbe):
+    """(courbe, date, source) de la devise, ou None si pas de source automatique (GBP, CHF...)."""
+    return market_data.fetch_curve(devise_courbe)
+
+
+@st.cache_data(ttl=3600, show_spinner="Corrélation action / change…")
+def donnees_quanto(ticker_action, devise_sj, devise_prod):
+    return market_data.fetch_quanto_data(ticker_action, devise_sj, devise_prod)
 
 
 st.sidebar.header("Sous-jacent")
@@ -164,31 +170,79 @@ except Exception as erreur:
     st.sidebar.error(f"Données Yahoo Finance indisponibles pour {ticker} ({erreur}). "
                      "Valeurs de secours utilisées : saisissez-les dans le formulaire.")
 
-try:
-    courbe = courbe_bce()
-except Exception:
-    courbe = None
-    st.sidebar.warning(f"API de la BCE indisponible : taux par défaut de {pct(market_data.DEFAULT_RATE)}.")
+devise = action.get("devise") or devise_attendue
+
+# Devise du produit : celle du sous-jacent, ou l'euro (produit « quanto », sans risque de change)
+if devise == "EUR":
+    devise_produit = "EUR"
+else:
+    devise_produit = st.sidebar.radio(
+        "Devise du produit", [devise, "EUR"], horizontal=True, key=f"devise_produit_{devise}",
+        format_func=lambda d: d if d == devise else f"{d} (quanto)",
+        help=f"{devise} : produit dans la devise du sous-jacent. EUR (quanto) : la performance est calculée "
+             f"en {devise} et payée en euros, sans conversion : pas de risque de change pour l'investisseur.")
+quanto = devise_produit != devise
 
 
-def taux_sans_risque(maturite):
-    """(taux, source) à la maturité du produit, depuis la courbe BCE ou le taux par défaut."""
+def charger_courbe(devise_courbe):
+    """(courbe, date, source) ou None. EUR : taux par défaut si l'API de la BCE ne répond pas."""
+    try:
+        return courbe_devise(devise_courbe)
+    except Exception:
+        if devise_courbe == "EUR":
+            st.sidebar.warning(f"API de la BCE indisponible : taux par défaut de {pct(market_data.DEFAULT_RATE)}.")
+            return {1: market_data.DEFAULT_RATE}, None, "taux par défaut (API BCE indisponible)"
+        st.sidebar.warning(f"Courbe {devise_courbe} indisponible : saisissez le taux à la main.")
+        return None
+
+
+courbes = {d: charger_courbe(d) for d in {devise, devise_produit}}
+
+if quanto:
+    try:
+        parametres_quanto = donnees_quanto(ticker, devise, devise_produit) | {"source": "Yahoo Finance"}
+    except Exception as erreur:
+        parametres_quanto = {"rho": 0.0, "vol_fx": 0.0, "jours": 0, "paire": market_data.fx_ticker(devise, devise_produit),
+                             "date": None, "source": "indisponible, à saisir"}
+        st.sidebar.warning(f"Historique du change indisponible ({erreur}) : saisissez ρ et la vol du change.")
+
+
+def taux_sans_risque(maturite, devise_taux=None):
+    """(taux, source) à la maturité, depuis la courbe de la devise ; (None, ...) si aucune courbe."""
+    courbe = courbes.get(devise_taux or devise_produit)
     if courbe is None:
-        return market_data.DEFAULT_RATE, "taux par défaut (API BCE indisponible)"
-    return market_data.risk_free_rate(maturite, courbe)
+        return None, f"pas de courbe {devise_taux or devise_produit} automatique"
+    points, date_courbe, source = courbe
+    return market_data.interpolate_rate(points, maturite), source + (f" du {date_courbe}" if date_courbe else "")
 
 
 # ----------------------------------------------------------------------
 # En-tête et encadré « Données de marché »
 # ----------------------------------------------------------------------
 st.title("Pricer de produits structurés")
-devise = action.get("devise") or devise_attendue
-st.caption(f"Sous-jacent : **{nom}** ({ticker}) — devise {devise} — nominal 100, probabilités risque-neutres.")
+st.caption(f"Sous-jacent : **{nom}** ({ticker}) — devise {devise} — produit en {devise_produit}"
+           + (" (quanto)" if quanto else "") + f" — nominal 100 {devise_produit}, probabilités risque-neutres.")
 
 with st.container(border=True):
     st.subheader("Données de marché")
-    date_courbe = date_fr(courbe[1]) if courbe else "—"
-    taux_affiches = " · ".join(f"{m}A {pct(taux_sans_risque(m)[0])}" for m in (1, 3, 5, 10))
+    def ligne_taux(devise_taux):
+        """(valeur, source, date) de la ligne « taux sans risque » d'une devise."""
+        courbe = courbes.get(devise_taux)
+        if courbe is None:
+            return "à saisir dans le formulaire", f"pas de source automatique en {devise_taux}", "—"
+        valeurs = " · ".join(f"{m}A {pct(taux_sans_risque(m, devise_taux)[0])}" for m in (1, 3, 5, 10))
+        return valeurs, courbe[2], date_fr(courbe[1]) if courbe[1] else "—"
+
+    lignes_taux = [(f"Taux sans risque {devise_produit}",) + ligne_taux(devise_produit)]
+    if quanto:
+        lignes_taux.append((f"Taux sans risque {devise}",) + ligne_taux(devise))
+        pq = parametres_quanto
+        date_q = date_fr(pq["date"]) if pq["date"] else "—"
+        lignes_taux += [
+            ("Corrélation action / change", nombre(pq["rho"], 2),
+             f"{pq['paire']} ({devise_produit}/{devise}), {pq['jours']} j", date_q),
+            ("Vol du change", pct(pq["vol_fx"]), f"{pq['paire']}, 1 an", date_q),
+        ]
     # Spot : dernier cours différé si Yahoo le fournit, sinon dernière clôture
     cloture = action.get("cloture", action["spot"])
     if action.get("source_spot") == "dernier cours":
@@ -200,14 +254,14 @@ with st.container(border=True):
         source_spot = f"{source_action} — dernier cours indisponible"
         date_spot = date_fr(action["date"])
     st.dataframe({
-        "Paramètre": [libelle_spot, "Dernière clôture", "Volatilité", "Dividende", "Taux sans risque",
-                      "Spread émetteur"],
+        "Paramètre": [libelle_spot, "Dernière clôture", "Volatilité", "Dividende"]
+                     + [l[0] for l in lignes_taux] + ["Spread émetteur"],
         "Valeur": [
             f"{nombre(action['spot'])} {devise}",
             f"{nombre(cloture)} {devise}",
             pct(action["vol"]),
             f"{pct(action['div_yield'])} ({nombre(action['dividendes_12m'], 3)} {devise} sur 12 mois)",
-            taux_affiches,
+        ] + [l[1] for l in lignes_taux] + [
             f"{SPREAD_DEFAUT_BP} bp",
         ],
         "Source": [
@@ -215,11 +269,10 @@ with st.container(border=True):
             f"{source_action} — clôture",
             f"{source_action} — 1 an de clôtures",
             f"{source_action} — 12 mois / clôture",
-            ("BCE — courbe AAA" if courbe else "taux par défaut")
-            + ("" if devise == "EUR" else f" ⚠️ taux EUR, sous-jacent en {devise}"),
+        ] + [l[2] for l in lignes_taux] + [
             "saisie manuelle",
         ],
-        "Date": [date_spot] + [date_fr(action["date"])] * 3 + [date_courbe, "—"],
+        "Date": [date_spot] + [date_fr(action["date"])] * 3 + [l[3] for l in lignes_taux] + ["—"],
     }, hide_index=True, use_container_width=True)
     st.warning(
         "**La volatilité est historique, pas implicite.** Elle mesure les variations passées "
@@ -232,18 +285,29 @@ with st.container(border=True):
         "sert au pricing indicatif en séance. Pour un vrai produit, le strike est fixé sur le **cours de "
         "clôture officiel** de la date de strike."
     )
-    if devise != "EUR":
+    sans_courbe = [d for d in dict.fromkeys([devise_produit, devise]) if courbes.get(d) is None
+                   and (d == devise_produit or quanto)]
+    if sans_courbe:
         st.warning(
-            f"**Sous-jacent en {devise} : le taux affiché est un taux en euros.** Le prix d'un produit "
-            f"en {devise} doit utiliser la courbe de taux {devise}. En attendant la gestion des devises, "
-            f"saisissez le taux {devise} à la main dans le champ « Taux » du formulaire.",
+            f"**Pas de courbe de taux automatique en {' ni en '.join(sans_courbe)}** (Bank of England, BNS : "
+            f"sources non automatisées). Saisissez le taux sans risque à la main dans le formulaire : "
+            f"le pricing est bloqué tant qu'il manque.",
+            icon="💱",
+        )
+    if quanto:
+        st.info(
+            f"**Produit quanto** : la performance de {nom} est calculée en {devise} et payée en "
+            f"{devise_produit}, sans conversion. Le drift du sous-jacent devient "
+            f"r({devise}) − q − ρ·σ·σ_FX et les flux sont actualisés en {devise_produit}. ρ est la corrélation "
+            f"entre l'action et le change exprimé en {devise_produit} par {devise} ({parametres_quanto['paire']}).",
             icon="💱",
         )
     if action.get("devise_cotation", devise) != devise:
         st.caption(f"Cotation Yahoo en {action['devise_cotation']} : cours et dividendes convertis en {devise}.")
     st.caption("Vol : écart-type des rendements log quotidiens × √252. Dividende : dividendes des 12 derniers mois "
-               "/ spot, converti en taux continu. Taux : courbe zéro-coupon BCE des obligations d'État AAA "
-               "de la zone euro, interpolée à la maturité du produit. Toutes les valeurs sont modifiables "
+               "/ spot, converti en taux continu. Taux EUR : courbe zéro-coupon BCE des obligations d'État AAA "
+               "de la zone euro. Taux USD : courbe du Trésor américain (taux « par », convertis en continu). "
+               "Taux interpolés à la maturité du produit. Toutes les valeurs sont modifiables "
                "dans le formulaire du produit.")
 
 
@@ -262,22 +326,58 @@ def saisie_marche(prefixe):
     div = c3.number_input("Dividende continu (%)", 0.0, 20.0, round(100 * action["div_yield"], 2), 0.1,
                           key=f"{prefixe}_div_{ticker}")
     c4, c5, c6 = st.columns(3)
-    taux = c4.number_input("Taux (%)", -2.0, 15.0, value=None, step=0.1, key=f"{prefixe}_taux",
-                           placeholder="courbe BCE",
-                           help="Laisser vide pour prendre la courbe BCE à la maturité du produit.")
+    a_une_courbe = courbes.get(devise_produit) is not None
+    taux = c4.number_input(f"Taux {devise_produit} (%)", -2.0, 15.0, value=None, step=0.1, key=f"{prefixe}_taux",
+                           placeholder="courbe" if a_une_courbe else "à saisir",
+                           help=f"Taux sans risque {devise_produit}. Laisser vide pour prendre la courbe à la "
+                                f"maturité du produit." if a_une_courbe else
+                                f"Pas de courbe {devise_produit} automatique : saisissez le taux sans risque.")
     spread = c5.number_input("Spread émetteur (bp)", 0, 500, SPREAD_DEFAUT_BP, 5, key=f"{prefixe}_spread")
     marge = c6.number_input("Marge (%)", 0.0, 5.0, MARGE_DEFAUT, 0.1, key=f"{prefixe}_marge")
-    return {"spot": spot, "vol": vol / 100, "div": div / 100,
-            "taux": None if taux is None else taux / 100, "spread": spread / 10_000, "marge": marge / 100}
+    saisie = {"spot": spot, "vol": vol / 100, "div": div / 100,
+              "taux": None if taux is None else taux / 100, "spread": spread / 10_000, "marge": marge / 100}
+    if quanto:
+        st.markdown(f"**Quanto** ({devise} → {devise_produit})")
+        c7, c8, c9 = st.columns(3)
+        courbe_sj = courbes.get(devise) is not None
+        taux_sj = c7.number_input(f"Taux {devise} (%)", -2.0, 15.0, value=None, step=0.1, key=f"{prefixe}_taux_sj",
+                                  placeholder="courbe" if courbe_sj else "à saisir",
+                                  help=f"Taux sans risque {devise}, qui entre dans le drift du sous-jacent.")
+        rho = c8.number_input("Corrélation ρ", -1.0, 1.0, round(parametres_quanto["rho"], 2), 0.05,
+                              key=f"{prefixe}_rho_{ticker}",
+                              help=f"Corrélation entre l'action et {parametres_quanto['paire']} "
+                                   f"({devise_produit} par {devise}).")
+        vol_fx = c9.number_input("Vol du change (%)", 0.0, 50.0, round(100 * parametres_quanto["vol_fx"], 2), 0.5,
+                                 key=f"{prefixe}_volfx_{ticker}")
+        saisie |= {"taux_sj": None if taux_sj is None else taux_sj / 100, "rho": rho, "vol_fx": vol_fx / 100}
+    return saisie
 
 
 def construire_marche(saisie, maturite):
-    """Market à partir du formulaire. Renvoie (market, source du taux)."""
-    if saisie["taux"] is None:
-        taux, source = taux_sans_risque(maturite)
-    else:
-        taux, source = saisie["taux"], "saisie manuelle"
-    marche = Market(spot=saisie["spot"], rate=taux, div_yield=saisie["div"],
+    """
+    Market à partir du formulaire. Renvoie (market, source du taux).
+    Quanto : le dividende est remplacé par le dividende « quanto-ajusté » (voir market_data.quanto_div_yield),
+    pour que les formules habituelles donnent le bon drift et la bonne actualisation.
+    """
+    def taux_ou_saisie(valeur_saisie, devise_taux):
+        if valeur_saisie is not None:
+            return valeur_saisie, "saisie manuelle"
+        taux, source = taux_sans_risque(maturite, devise_taux)
+        if taux is None:
+            st.error(f"**Taux sans risque {devise_taux} manquant** : pas de courbe automatique en {devise_taux}, "
+                     f"saisissez-le dans le formulaire.")
+            st.stop()
+        return taux, source
+
+    taux, source = taux_ou_saisie(saisie["taux"], devise_produit)
+    dividende = saisie["div"]
+    if quanto:
+        taux_sj, source_sj = taux_ou_saisie(saisie["taux_sj"], devise)
+        dividende = market_data.quanto_div_yield(saisie["div"], taux_sj, taux, saisie["rho"],
+                                                 saisie["vol"], saisie["vol_fx"])
+        source += (f" ; quanto : taux {devise} {pct(taux_sj, 3)} ({source_sj}), ρ {nombre(saisie['rho'], 2)}, "
+                   f"vol change {pct(saisie['vol_fx'])}, dividende {pct(saisie['div'])} ajusté en {pct(dividende)}")
+    marche = Market(spot=saisie["spot"], rate=taux, div_yield=dividende,
                     vol=saisie["vol"], funding_spread=saisie["spread"])
     return marche, source
 
