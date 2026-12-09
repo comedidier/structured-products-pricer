@@ -1,5 +1,5 @@
 """
-Autocall Phoenix (avec effet mémoire).
+Autocalls : Phoenix (avec effet mémoire) et Athena.
 
 C'est le produit structuré le plus vendu en France. Pour un nominal de 100,
 à chaque date d'observation (ex : tous les trimestres), on compare le
@@ -17,6 +17,17 @@ sous-jacent à son niveau initial :
        - sinon : il récupère 100 × perf (il subit toute la baisse depuis 100).
      La barrière de protection est européenne : seule la date finale compte.
 
+Athena (coupon_type="athena") : pas de coupon périodique. Le coupon n'est versé
+qu'AU MOMENT DU RAPPEL, multiplié par le nombre de périodes écoulées (effet
+« boule de neige ») :
+  - rappel à la i-ème date : 100 + i × coupon de la période ;
+  - à maturité, si jamais rappelé :
+       perf >= barrière de coupon finale : 100 + n × coupon ;
+       protection <= perf < barrière finale : 100 ;
+       perf < protection : 100 × perf.
+Sans période de non-rappel, un Athena est exactement un Phoenix à mémoire dont
+la barrière de coupon est égale à la barrière de rappel (voir les tests).
+
 Pas de formule fermée ici : on price par Monte Carlo. Comme tout est observé
 à des dates précises, il suffit de simuler le sous-jacent à ces dates-là.
 
@@ -33,8 +44,11 @@ from pricer.market import Market
 from pricer.monte_carlo import simulate_gbm
 
 
+COUPON_TYPES = ("phoenix", "athena")
+
+
 @dataclass
-class PhoenixAutocall:
+class Autocall:
     maturity: float = 5.0  # en années
     coupon: float = 0.08  # coupon annuel (0.08 = 8 % par an)
     observation_frequency: int = 4  # observations par an (4 = trimestriel)
@@ -42,11 +56,14 @@ class PhoenixAutocall:
     # d'observation (barrière dégressive, « step-down »). Le niveau de la dernière date
     # n'est pas utilisé : à maturité, il n'y a plus de rappel, seulement la protection.
     autocall_barrier: float | list[float] = 1.00
-    coupon_barrier: float = 0.70  # barrière de versement du coupon
+    coupon_barrier: float = 0.70  # barrière de versement du coupon (Phoenix)
     protection_barrier: float = 0.60  # barrière de protection du capital (à maturité)
-    memory: bool = True  # effet mémoire sur les coupons
+    memory: bool = True  # effet mémoire sur les coupons (Phoenix)
     notional: float = 100.0
     no_call_periods: int = 0  # pas de rappel aux N premières dates d'observation
+    coupon_type: str = "phoenix"  # "phoenix" (coupon périodique) ou "athena" (coupon au rappel)
+    # Athena : barrière du coupon à maturité. None = barrière de rappel de la dernière date.
+    final_coupon_barrier: float | None = None
 
     def __post_init__(self):
         n = self.maturity * self.observation_frequency
@@ -57,6 +74,8 @@ class PhoenixAutocall:
                              f"({round(n)} dates), pas {len(self.autocall_barrier)}")
         if self.no_call_periods < 0:
             raise ValueError("le nombre de dates de non-rappel doit être positif ou nul")
+        if self.coupon_type not in COUPON_TYPES:
+            raise ValueError(f"type de coupon inconnu : {self.coupon_type!r} (choix : phoenix, athena)")
 
     def observation_dates(self):
         """Dates d'observation en années (ex : 0.25, 0.5, ..., 5.0)."""
@@ -72,6 +91,12 @@ class PhoenixAutocall:
         niveaux = np.broadcast_to(np.asarray(self.autocall_barrier, dtype=float), (n,)).copy()
         niveaux[:self.no_call_periods] = np.inf
         return niveaux
+
+    def final_coupon_level(self):
+        """Athena : barrière du coupon à maturité (par défaut, la barrière de rappel de la dernière date)."""
+        if self.final_coupon_barrier is not None:
+            return self.final_coupon_barrier
+        return float(np.atleast_1d(self.autocall_barrier)[-1])
 
     # ------------------------------------------------------------------
     # Le cœur du produit : les flux sur chaque trajectoire
@@ -102,22 +127,27 @@ class PhoenixAutocall:
         fin = np.full(n_paths, float(self.maturity))
         remboursement_final = np.full(n_paths, np.nan)
 
+        athena = self.coupon_type == "athena"
+
         for i, t in enumerate(dates):
             perf = perfs[:, i]
             df = np.exp(-funding_rate * t)
             derniere_date = i == len(dates) - 1
+            nb_periodes = i + 1  # périodes écoulées depuis le départ
 
-            # 1. Coupon
-            paye_coupon = vivant & (perf >= self.coupon_barrier)
-            nb_coupons = 1 + coupons_en_retard if self.memory else 1
-            pv += np.where(paye_coupon, coupon_periode * nb_coupons * df, 0.0)
-            # Si coupon payé : le compteur repart à 0. Sinon (et produit vivant) : +1
-            coupons_en_retard = np.where(paye_coupon, 0, coupons_en_retard + vivant)
+            # 1. Coupon périodique (Phoenix seulement)
+            if not athena:
+                paye_coupon = vivant & (perf >= self.coupon_barrier)
+                nb_coupons = 1 + coupons_en_retard if self.memory else 1
+                pv += np.where(paye_coupon, coupon_periode * nb_coupons * df, 0.0)
+                # Si coupon payé : le compteur repart à 0. Sinon (et produit vivant) : +1
+                coupons_en_retard = np.where(paye_coupon, 0, coupons_en_retard + vivant)
 
             if not derniere_date:
-                # 2. Rappel anticipé
+                # 2. Rappel anticipé : 100, plus (Athena) tous les coupons accumulés
                 rappel = vivant & (perf >= barrieres_rappel[i])
-                pv += np.where(rappel, self.notional * df, 0.0)
+                montant = self.notional + (coupon_periode * nb_periodes if athena else 0.0)
+                pv += np.where(rappel, montant * df, 0.0)
                 fin[rappel] = t
                 vivant &= ~rappel
             else:
@@ -126,6 +156,10 @@ class PhoenixAutocall:
                                          self.notional, self.notional * perf)
                 pv += np.where(vivant, remboursement * df, 0.0)
                 remboursement_final = np.where(vivant, remboursement, np.nan)
+                if athena:
+                    # Coupon final « boule de neige » si la perf est au-dessus de la barrière finale
+                    paye = vivant & (perf >= self.final_coupon_level())
+                    pv += np.where(paye, coupon_periode * nb_periodes * df, 0.0)
 
         return {"pv": pv, "fin": fin, "rappele": fin < self.maturity,
                 "remboursement_final": remboursement_final}
@@ -209,6 +243,10 @@ class PhoenixAutocall:
             "proba_perte_en_capital": en_perte.mean(),
             "remboursement_moyen_si_perte": final[en_perte].mean() if en_perte.any() else np.nan,
         }
+
+
+# Ancien nom, gardé pour ne rien casser : un Autocall est un Phoenix par défaut.
+PhoenixAutocall = Autocall
 
 
 def step_down_barriers(dates, initial=1.00, step_per_year=0.0):

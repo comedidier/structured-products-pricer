@@ -18,6 +18,7 @@ Pricer de produits structurés en Python : formules fermées de Black-Scholes et
 - [x] Recherche de n'importe quelle action par nom ou ticker, avec sa devise de cotation
 - [x] Spot au dernier cours disponible (différé), avec son horodatage
 - [x] Autocall : période de non-rappel et barrière de rappel dégressive (step-down), avec calendrier de rappel
+- [x] Autocall Athena (coupons « boule de neige » versés au rappel)
 
 ## Application
 
@@ -113,6 +114,14 @@ Pricing par Monte Carlo, en simulant seulement les dates d'observation. Le coupo
 ![Autocall Phoenix](images/autocall.png)
 
 Exemple (5 ans, observations trimestrielles, rappel 100 %, coupon 70 %, protection 60 %, vol 20 %, marge 1 %) : coupon au pair de 6,15 % par an, rappel la première année dans 71 % des cas, durée de vie moyenne de 1,3 an. L'investisseur est long le sous-jacent (delta positif) et vendeur de volatilité (vega négatif).
+
+## Autocall Athena
+
+Pas de coupon périodique : les coupons s'accumulent et ne sont versés **qu'au rappel**, multipliés par le nombre de périodes écoulées (effet « boule de neige »). Rappel à la 3e date : 100 + 3 coupons. À maturité, si le produit n'a jamais été rappelé, l'investisseur touche tous les coupons si le sous-jacent est au-dessus de la barrière de coupon finale, 100 s'il est au-dessus de la protection, et subit toute la baisse sinon.
+
+Même classe que le Phoenix : `Autocall(coupon_type="athena")` (`PhoenixAutocall` reste disponible). Le test clé : sans période de non-rappel, un Athena est **exactement** un Phoenix à mémoire dont la barrière de coupon est égale à la barrière de rappel ; le test le vérifie flux par flux sur les mêmes trajectoires. Avec une période de non-rappel, ce n'est plus vrai : l'Athena ne verse rien pendant cette période.
+
+Exemple sur Accor (5 ans, trimestriel, rappel 100 %, protection 60 %, marge 1 %) : coupon au pair de 18,9 % par an pour l'Athena, contre 10,9 % pour un Phoenix avec barrière de coupon à 70 %. Le coupon de l'Athena est plus élevé parce qu'il n'est versé que si le sous-jacent remonte au-dessus de 100 %.
 
 ## Installation
 

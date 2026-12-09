@@ -2,6 +2,6 @@
 
 from pricer.products.capital_protected import CapitalProtectedNote
 from pricer.products.reverse_convertible import BarrierReverseConvertible
-from pricer.products.autocall import PhoenixAutocall
+from pricer.products.autocall import Autocall, PhoenixAutocall
 
-__all__ = ["CapitalProtectedNote", "BarrierReverseConvertible", "PhoenixAutocall"]
+__all__ = ["CapitalProtectedNote", "BarrierReverseConvertible", "Autocall", "PhoenixAutocall"]

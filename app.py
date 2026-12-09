@@ -17,10 +17,10 @@ import matplotlib.pyplot as plt
 import numpy as np
 import streamlit as st
 
-from pricer import Market, CapitalProtectedNote, BarrierReverseConvertible, PhoenixAutocall
+from pricer import Market, CapitalProtectedNote, BarrierReverseConvertible
 from pricer import market_data
 from pricer.black_scholes import bs_greeks
-from pricer.products.autocall import step_down_barriers
+from pricer.products.autocall import Autocall, step_down_barriers
 from pricer.data.cac40 import CAC40
 
 N_PATHS = 50_000  # trajectoires Monte Carlo (compromis précision / vitesse)
@@ -84,7 +84,7 @@ def payoff_chart(perfs, courbes, barrieres, titre):
     return fig
 
 
-def calendrier_rappel_chart(dates, niveaux, barriere_coupon, protection):
+def calendrier_rappel_chart(dates, niveaux, barriere_coupon, protection, label_coupon="Barrière de coupon"):
     """Barrière de rappel à chaque date d'observation (zone grisée = période de non-rappel)."""
     fig, ax = plt.subplots(figsize=(7, 2.8))
     rappel_possible = np.isfinite(niveaux)
@@ -93,7 +93,7 @@ def calendrier_rappel_chart(dates, niveaux, barriere_coupon, protection):
         fin_non_rappel = dates[np.argmax(rappel_possible)] if rappel_possible.any() else dates[-1]
         ax.axvspan(0, fin_non_rappel - 0.5 / len(dates), color="grey", alpha=0.15, label="Non-rappel")
     ax.plot(dates[rappel_possible], 100 * niveaux[rappel_possible], "o-", label="Barrière de rappel")
-    ax.axhline(100 * barriere_coupon, color="tab:green", linestyle="--", linewidth=1, label="Barrière de coupon")
+    ax.axhline(100 * barriere_coupon, color="tab:green", linestyle="--", linewidth=1, label=label_coupon)
     ax.axhline(100 * protection, color="tab:red", linestyle=":", linewidth=1, label="Protection (à maturité)")
     ax.set_xlim(0, dates[-1] + 0.1)
     ax.set_xlabel("Date d'observation (années)")
@@ -314,7 +314,7 @@ def entete_resultat(marche, source_taux, marge, methode):
 
 # Un sélecteur plutôt que des onglets (st.tabs) : les onglets reviennent au premier
 # à chaque clic sur « Price », alors que le sélecteur garde le produit choisi.
-PRODUITS = ["Note à capital garanti", "Reverse convertible", "Autocall Phoenix"]
+PRODUITS = ["Note à capital garanti", "Reverse convertible", "Autocall"]
 produit = st.radio("Produit", PRODUITS, horizontal=True, key="produit")
 
 
@@ -427,7 +427,15 @@ if produit == "Reverse convertible":
 # ----------------------------------------------------------------------
 # Produit 3 : autocall Phoenix
 # ----------------------------------------------------------------------
-if produit == "Autocall Phoenix":
+if produit == "Autocall":
+    # Choix du type HORS du formulaire : un st.form ne se met à jour qu'au clic sur Price,
+    # or les champs affichés dépendent du type.
+    type_ac = st.radio(
+        "Type d'autocall", ["Phoenix", "Athena"], horizontal=True, key="ac_type",
+        help="Phoenix : coupon versé à chaque date où le sous-jacent est au-dessus de la barrière de coupon. "
+             "Athena : pas de coupon périodique ; les coupons s'accumulent et sont versés d'un coup au rappel "
+             "(effet « boule de neige »).")
+    athena = type_ac == "Athena"
     col_form, col_resultat = st.columns([2, 3])
 
     with col_form, st.form("form_ac"):
@@ -445,9 +453,15 @@ if produit == "Autocall Phoenix":
         step_down = c4.number_input(
             "Step-down (pts/an)", 0.0, 10.0, 0.0, 0.5, key="ac_step_down",
             help="La barrière de rappel baisse de X points chaque année : ex. 100 %, 98 %, 96 %... pour 2 points.")
-        barriere_coupon = st.slider("Barrière de coupon (%)", 40, 100, 70, 5, key="ac_coupon") / 100
+        if athena:
+            barriere_coupon = st.slider(
+                "Barrière de coupon finale (%)", 40, 120, 100, 5, key="ac_coupon_final",
+                help="À maturité, si le produit n'a jamais été rappelé : tous les coupons accumulés sont "
+                     "versés si le sous-jacent est au-dessus de cette barrière. Souvent égale au rappel.") / 100
+        else:
+            barriere_coupon = st.slider("Barrière de coupon (%)", 40, 100, 70, 5, key="ac_coupon") / 100
         protection = st.slider("Barrière de protection (%)", 30, 100, 60, 5, key="ac_prot") / 100
-        memoire = st.checkbox("Effet mémoire", value=True, key="ac_mem")
+        memoire = True if athena else st.checkbox("Effet mémoire", value=True, key="ac_mem")
         price = st.form_submit_button("Price", type="primary", use_container_width=True)
 
     if price:
@@ -455,9 +469,10 @@ if produit == "Autocall Phoenix":
         frequence_par_an = {"Trimestrielles": 4, "Semestrielles": 2, "Annuelles": 1}[frequence]
         dates = np.arange(1, maturite * frequence_par_an + 1) / frequence_par_an
         barriere_rappel = rappel if step_down == 0 else step_down_barriers(dates, rappel, step_down / 100)
-        ac = PhoenixAutocall(maturity=maturite, observation_frequency=frequence_par_an,
-                             autocall_barrier=barriere_rappel, coupon_barrier=barriere_coupon,
-                             protection_barrier=protection, memory=memoire, no_call_periods=int(non_rappel))
+        ac = Autocall(maturity=maturite, observation_frequency=frequence_par_an,
+                      autocall_barrier=barriere_rappel, protection_barrier=protection,
+                      no_call_periods=int(non_rappel), coupon_type=type_ac.lower(), memory=memoire,
+                      **({"final_coupon_barrier": barriere_coupon} if athena else {"coupon_barrier": barriere_coupon}))
         niveaux = ac.autocall_levels()
         dates_rappel = dates[:-1][np.isfinite(niveaux[:-1])]  # dates où le rappel est possible
         premier_rappel = (f"{nombre(dates_rappel[0], 2)} an" if len(dates_rappel) else "jamais")
@@ -466,11 +481,18 @@ if produit == "Autocall Phoenix":
         stats = ac.risk_stats(marche, n_paths=N_PATHS)
         perfs = np.linspace(0.2, 1.5, 400)
         remboursement = np.where(perfs >= protection, 100.0, 100.0 * perfs)
-        dernier_coupon = np.where(perfs >= barriere_coupon, 100.0 * ac.coupon / frequence_par_an, 0.0)
-        st.session_state["res_ac"] = entete_resultat(
-            marche, source_taux, saisie["marge"], f"Monte Carlo ({nombre(N_PATHS, 0)} trajectoires)") | {
+        # À maturité : Phoenix = dernier coupon ; Athena = tous les coupons accumulés (n périodes)
+        nb_coupons_final = len(dates) if athena else 1
+        dernier_coupon = np.where(perfs >= barriere_coupon,
+                                  100.0 * ac.coupon / frequence_par_an * nb_coupons_final, 0.0)
+        aide_coupon = ("Coupon annuel qui fait valoir le produit 100 × (1 - marge). "
+                       + ("Athena : versé seulement au rappel ou à maturité, multiplié par le nombre de "
+                          "périodes écoulées." if athena else "Phoenix : versé à chaque date au-dessus de la barrière."))
+        st.session_state[f"res_ac_{type_ac}"] = entete_resultat(
+            marche, source_taux, saisie["marge"],
+            f"Autocall {type_ac} · Monte Carlo ({nombre(N_PATHS, 0)} trajectoires)") | {
             "prix": [
-                ("Coupon au pair", pct(ac.coupon), "Coupon annuel qui fait valoir le produit 100 × (1 - marge)."),
+                ("Coupon au pair", pct(ac.coupon), aide_coupon),
                 ("Rappel anticipé", pct(stats["proba_rappel_total"], 1), "Probabilité risque-neutre d'un rappel avant maturité."),
                 ("Durée de vie", f"{nombre(stats['duree_de_vie_moyenne'], 1)} ans", "Durée de vie moyenne du produit."),
             ],
@@ -485,11 +507,15 @@ if produit == "Autocall Phoenix":
                 ("Premier rappel possible", premier_rappel, "Première date d'observation où le rappel est possible."),
             ],
             "graphique": payoff_chart(
-                perfs, [(remboursement + dernier_coupon, "Remboursement + dernier coupon", "-")],
-                [(protection, "protection"), (barriere_coupon, "coupon")],
-                "À maturité, si le produit n'a pas été rappelé (hors coupons mémorisés)"),
-            "graphique2": calendrier_rappel_chart(dates, niveaux, barriere_coupon, protection),
+                perfs, [(remboursement + dernier_coupon,
+                         "Remboursement + coupons accumulés" if athena else "Remboursement + dernier coupon", "-")],
+                [(protection, "protection"), (barriere_coupon, "coupon final" if athena else "coupon")],
+                "À maturité, si le produit n'a pas été rappelé"
+                + ("" if athena else " (hors coupons mémorisés)")),
+            "graphique2": calendrier_rappel_chart(
+                dates, niveaux, barriere_coupon, protection,
+                "Barrière de coupon finale" if athena else "Barrière de coupon"),
         }
 
     with col_resultat:
-        afficher_resultat("res_ac")
+        afficher_resultat(f"res_ac_{type_ac}")

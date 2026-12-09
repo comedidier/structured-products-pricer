@@ -14,7 +14,7 @@ from scipy.stats import norm
 
 from pricer.barriers import european_down_and_in_put
 from pricer.market import Market
-from pricer.products.autocall import PhoenixAutocall, step_down_barriers
+from pricer.products.autocall import Autocall, PhoenixAutocall, step_down_barriers
 
 MKT = Market(spot=100.0, rate=0.03, div_yield=0.02, vol=0.20, funding_spread=0.005)
 TAUX_ZERO = Market(spot=100.0, rate=0.0, div_yield=0.0, vol=0.20)  # pas d'actualisation : calculs à la main faciles
@@ -230,3 +230,92 @@ def test_validation_des_parametres():
         PhoenixAutocall(maturity=1, observation_frequency=4, autocall_barrier=[1.0, 0.95])
     with pytest.raises(ValueError, match="non-rappel"):
         PhoenixAutocall(no_call_periods=-1)
+
+
+
+# --- Autocall Athena ------------------------------------------------------------------
+# Même produit simple que AC : 1 an, 4 observations, coupon 8 %/an = 2 par trimestre,
+# rappel à 100 %, protection à 60 %.
+ATHENA = Autocall(maturity=1, coupon=0.08, observation_frequency=4, coupon_type="athena")
+
+
+def test_athena_rappel_a_la_3e_date():
+    """Rappel à la 3e date : 100 + 3 coupons (boule de neige), rien avant."""
+    assert pv(ATHENA, 0.9, 0.8, 1.05, 0.0) == pytest.approx(100 + 3 * 2)
+
+
+def test_athena_rappel_a_la_1re_date():
+    assert pv(ATHENA, 1.01, 0.0, 0.0, 0.0) == pytest.approx(100 + 2)
+
+
+def test_athena_pas_de_coupon_periodique():
+    """Au-dessus de 70 % sans rappel : un Phoenix paierait des coupons, pas l'Athena."""
+    assert pv(ATHENA, 0.9, 0.9, 0.9, 0.9) == pytest.approx(100)
+
+
+def test_athena_fin_a_65_avec_protection_60():
+    """Jamais rappelé, fin à 65 % (protection 60 %) : 100, sans coupon."""
+    assert pv(ATHENA, 0.9, 0.8, 0.7, 0.65) == pytest.approx(100)
+
+
+def test_athena_coupon_final():
+    """Jamais rappelé, fin à 100 % (barrière finale = rappel) : 100 + 4 coupons."""
+    assert pv(ATHENA, 0.9, 0.8, 0.7, 1.00) == pytest.approx(100 + 4 * 2)
+
+
+def test_athena_barriere_finale_plus_basse():
+    """Barrière de coupon finale à 80 % : fin à 85 % suffit pour les 4 coupons."""
+    produit = replace(ATHENA, final_coupon_barrier=0.80)
+    assert pv(produit, 0.9, 0.8, 0.7, 0.85) == pytest.approx(100 + 4 * 2)
+
+
+def test_athena_sous_la_protection():
+    assert pv(ATHENA, 0.9, 0.8, 0.7, 0.50) == pytest.approx(50)
+
+
+def test_athena_egal_phoenix_memoire_sur_memes_trajectoires():
+    """
+    Point clé : sans non-rappel, un Athena est EXACTEMENT un Phoenix à mémoire dont la
+    barrière de coupon est égale à la barrière de rappel. Sur les mêmes trajectoires,
+    chaque flux actualisé est identique.
+    """
+    phoenix = PhoenixAutocall(maturity=5, observation_frequency=4, coupon=0.07,
+                              autocall_barrier=1.0, coupon_barrier=1.0, memory=True)
+    athena = replace(phoenix, coupon_type="athena")
+    perfs = phoenix.simulate_perfs(MKT, n_paths=20_000, seed=7)
+    np.testing.assert_allclose(athena.cash_flows(perfs, MKT)["pv"],
+                               phoenix.cash_flows(perfs, MKT)["pv"], rtol=1e-12)
+    assert athena.fair_coupon(MKT, n_paths=20_000) == pytest.approx(
+        phoenix.fair_coupon(MKT, n_paths=20_000), rel=1e-10)
+
+
+def test_athena_different_du_phoenix_avec_non_rappel():
+    """
+    Avec non-rappel, l'équivalence ne tient plus : à 105 % pendant le non-rappel,
+    le Phoenix verse le coupon, l'Athena ne verse rien.
+    """
+    phoenix = replace(AC, coupon_barrier=1.0, no_call_periods=2)
+    athena = replace(phoenix, coupon_type="athena")
+    trajectoire = (1.05, 0.9, 0.9, 0.9)
+    assert pv(phoenix, *trajectoire) == pytest.approx(2 + 100)
+    assert pv(athena, *trajectoire) == pytest.approx(100)
+
+
+def test_athena_coupon_au_pair_superieur_au_phoenix_70():
+    """
+    L'Athena (coupon seulement au-dessus de 100 %) paie moins souvent qu'un Phoenix
+    avec barrière de coupon à 70 % : pour valoir le pair, son coupon doit être plus haut.
+    """
+    phoenix = PhoenixAutocall(maturity=5)
+    athena = replace(phoenix, coupon_type="athena")
+    assert athena.fair_coupon(MKT, n_paths=50_000) > phoenix.fair_coupon(MKT, n_paths=50_000)
+
+
+def test_alias_phoenix():
+    assert PhoenixAutocall is Autocall
+    assert PhoenixAutocall().coupon_type == "phoenix"
+
+
+def test_type_de_coupon_inconnu():
+    with pytest.raises(ValueError, match="type de coupon"):
+        Autocall(coupon_type="eagle")

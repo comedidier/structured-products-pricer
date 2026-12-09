@@ -45,7 +45,7 @@ def en_nombre(texte):
 
 
 FORMULAIRES = {"form_cpn": "Note à capital garanti", "form_brc": "Reverse convertible",
-               "form_ac": "Autocall Phoenix"}
+               "form_ac": "Autocall"}
 
 
 def cliquer_price(at, formulaire):
@@ -59,7 +59,7 @@ def cliquer_price(at, formulaire):
 
 def test_app_se_lance_et_affiche_les_donnees(app):
     assert not app.exception
-    assert app.radio(key="produit").options == ["Note à capital garanti", "Reverse convertible", "Autocall Phoenix"]
+    assert app.radio(key="produit").options == ["Note à capital garanti", "Reverse convertible", "Autocall"]
     tableau = app.dataframe[0].value
     assert "50,00 EUR" in tableau["Valeur"].tolist()
     assert "Yahoo Finance" in tableau["Source"].iloc[0]
@@ -121,7 +121,7 @@ def test_app_fonctionne_sans_internet(monkeypatch):
 def test_le_produit_choisi_reste_affiche_apres_price(app):
     """Après « Price », on reste sur le produit choisi (bug des onglets st.tabs)."""
     cliquer_price(app, "form_ac")
-    assert app.radio(key="produit").value == "Autocall Phoenix"
+    assert app.radio(key="produit").value == "Autocall"
     assert metrique(app, "Coupon au pair")
 
 
@@ -203,3 +203,21 @@ def test_autocall_non_rappel_et_step_down(app):
     cliquer_price(app, "form_ac")
     assert metrique(app, "Premier rappel possible") == "1,25 an"
     assert 0 < en_nombre(metrique(app, "Coupon au pair")) != coupon_simple
+
+
+
+def test_autocall_athena(app):
+    """Athena : champs propres (barrière de coupon finale, pas de mémoire), coupon plus haut que le Phoenix."""
+    cliquer_price(app, "form_ac")
+    coupon_phoenix = en_nombre(metrique(app, "Coupon au pair"))
+    app.radio(key="ac_type").set_value("Athena").run()
+    assert not app.exception
+    assert app.slider(key="ac_coupon_final").value == 100
+    assert not [c for c in app.checkbox if c.key == "ac_mem"]  # pas d'effet mémoire à régler
+    assert not app.metric  # pas encore pricé : le résultat Phoenix n'est pas affiché
+    cliquer_price(app, "form_ac")
+    assert any("Autocall Athena" in c.value for c in app.caption)
+    assert en_nombre(metrique(app, "Coupon au pair")) > coupon_phoenix
+    # Retour au Phoenix : son résultat est toujours là
+    app.radio(key="ac_type").set_value("Phoenix").run()
+    assert en_nombre(metrique(app, "Coupon au pair")) == coupon_phoenix

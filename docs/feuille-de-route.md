@@ -36,7 +36,7 @@ Les étapes sont classées de la plus simple à la plus avancée.
   - si toutes les dates sont en non-rappel, le produit vaut exactement le même produit avec une barrière de rappel infinie, sur les mêmes tirages ;
   - le step-down avec une liste constante donne le même prix que la barrière fixe.
 
-## Étape 4 : autocall Athena
+## Étape 4 : autocall Athena ✅ fait
 
 **Définition** : pas de coupon périodique. Le coupon n'est versé qu'**au moment du rappel**, multiplié par le nombre de périodes écoulées (effet « boule de neige »).
 - Rappel à la date i (perf ≥ barrière de rappel) : 100 + i × coupon de la période.
