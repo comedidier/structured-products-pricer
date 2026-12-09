@@ -26,11 +26,15 @@ from pricer import Market, CapitalProtectedNote, BarrierReverseConvertible
 from pricer import market_data
 from pricer.black_scholes import bs_greeks
 from pricer.products.autocall import Autocall, step_down_barriers
-from pricer.calendars import WEEKENDS, calendrier_du_ticker
+from pricer.basket import BasketMarket, greeks_panier
+from pricer.calendars import WEEKENDS, calendrier_du_panier, calendrier_du_ticker
 from pricer.schedule import (ajouter_mois, calendrier_autocall, date_ancrage, delai_ancrage, derniere_date_best_strike,
                              en_annees, en_csv, en_excel, fixings_best_strike, parametres_best_strike)
 
 N_PATHS = 50_000  # trajectoires Monte Carlo (compromis précision / vitesse)
+# Panier à barrière quotidienne : chaque greek demande une nouvelle simulation jour par jour de toutes les
+# actions (14 pour 3 actions). On les calcule sur moins de trajectoires, toujours avec les mêmes tirages.
+N_PATHS_GREEKS_PANIER = 10_000
 SPREAD_DEFAUT_BP = 50
 MARGE_DEFAUT = 1.0  # en %
 # Sans sous-jacent (ou si Yahoo Finance ne répond pas) : aucune donnée, les champs de marché restent vides.
@@ -145,6 +149,11 @@ def courbe_devise(devise_courbe):
     return market_data.fetch_curve(devise_courbe)
 
 
+@st.cache_data(ttl=3600, show_spinner="Corrélation entre les actions du panier…")
+def correlation_panier(tickers):
+    return market_data.fetch_correlation(list(tickers))
+
+
 @st.cache_data(ttl=3600, show_spinner="Corrélation action / change…")
 def donnees_quanto(ticker_action, devise_sj, devise_prod):
     return market_data.fetch_quanto_data(ticker_action, devise_sj, devise_prod)
@@ -155,7 +164,7 @@ def donnees_quanto(ticker_action, devise_sj, devise_prod):
 # ----------------------------------------------------------------------
 st.title("Pricer de produits structurés")
 bandeau = st.container(border=True)  # tout le bandeau, y compris les messages d'alerte
-c_recherche, c_resultats, c_devise = bandeau.columns([2, 3, 2])
+c_recherche, c_resultats, c_nombre, c_devise = bandeau.columns([2, 3, 1, 2])
 requete = c_recherche.text_input("Sous-jacent", placeholder="rechercher : accor, apple, TTE, Nestlé...",
                                  key="requete", help="Nom de la société ou ticker Yahoo Finance.")
 # La page entière s'affiche toujours, même sans sous-jacent : les champs de marché sont alors vides.
@@ -175,6 +184,38 @@ choix = c_resultats.selectbox("Résultats", resultats, format_func=market_data.r
                               disabled=not resultats, placeholder="aucun sous-jacent",
                               help="Actions uniquement (ni ETF, ni indices, ni futures).")
 sous_jacent_choisi = choix is not None
+nb_actions = c_nombre.selectbox("Actions", [1, 2, 3], key="nb_actions",
+                                help="Une action, ou un panier de 2 ou 3 actions (worst-of, best-of ou pondéré).")
+panier = nb_actions > 1
+
+
+def choisir_action(k, colonne_recherche, colonne_resultats):
+    """Recherche et choix de la k-ième action du panier (k = 2 ou 3). Renvoie le résultat choisi ou None."""
+    texte = colonne_recherche.text_input(f"Action {k}", placeholder="rechercher...", key=f"requete_{k}")
+    trouves = []
+    if texte.strip():
+        try:
+            trouves = recherche(texte.strip())
+        except Exception as erreur:
+            bandeau.error(market_data.message_erreur_yahoo(erreur, f"Recherche de l'action {k}"))
+        else:
+            if not trouves:
+                bandeau.warning(f"Aucune action trouvée pour « {texte} ».")
+    return colonne_resultats.selectbox(f"Résultats {k}", trouves, format_func=market_data.result_label,
+                                       key=f"choix_sous_jacent_{k}" if trouves else f"choix_sous_jacent_{k}_vide",
+                                       disabled=not trouves, placeholder="aucune action")
+
+
+autres_choix, type_panier = [], "worst-of"
+if panier:
+    for k in range(2, nb_actions + 1):
+        c_rech_k, c_res_k, c_type_k = bandeau.columns([2, 3, 3])
+        autres_choix.append(choisir_action(k, c_rech_k, c_res_k))
+        if k == 2:
+            type_panier = {"Worst-of": "worst-of", "Best-of": "best-of", "Pondéré": "pondere"}[c_type_k.radio(
+                "Panier", ["Worst-of", "Best-of", "Pondéré"], horizontal=True, key="type_panier",
+                help="Worst-of : la plus mauvaise performance (coupons plus élevés). Best-of : la meilleure. "
+                     "Pondéré : moyenne des performances avec des poids (équipondéré par défaut).")]
 if sous_jacent_choisi:
     nom, ticker, devise_attendue = choix["nom"], choix["ticker"], choix["devise"]
     place = choix.get("place") or "—"
@@ -194,8 +235,31 @@ donnees_ok = action["spot"] is not None  # données de marché téléchargées
 
 devise = action.get("devise") or devise_attendue
 
-# Devise du produit : celle du sous-jacent, ou l'euro (produit « quanto », sans risque de change)
-if devise == "EUR":
+# Panier : données de chaque autre action ; v1, toutes dans la devise de la première (pas de quanto)
+autres_actions = []  # (choix, données) des actions 2 et 3
+panier_valide = panier
+for k, choix_k in enumerate(autres_choix, start=2):
+    donnees_k = ACTION_VIDE | {"devise": devise, "devise_cotation": devise}
+    if choix_k is None:
+        panier_valide = False
+    else:
+        try:
+            donnees_k = donnees_action(choix_k["ticker"])
+        except Exception as erreur:
+            bandeau.error(market_data.message_erreur_yahoo(erreur, f"Données Yahoo Finance de {choix_k['ticker']}"))
+        devise_k = donnees_k.get("devise") or choix_k["devise"]
+        if sous_jacent_choisi and devise_k != devise:
+            panier_valide = False
+            bandeau.error(f"**Panier multi-devises pas encore géré** : {choix_k['nom']} est en {devise_k}, "
+                          f"{nom} en {devise}. Toutes les actions du panier doivent être dans la même devise "
+                          f"(les paniers multi-devises et quanto viendront plus tard).")
+    autres_actions.append((choix_k, donnees_k))
+if panier and not sous_jacent_choisi:
+    panier_valide = False
+
+# Devise du produit : celle du sous-jacent, ou l'euro (produit « quanto », sans risque de change).
+# Panier : la devise des actions (pas de panier quanto pour l'instant).
+if devise == "EUR" or panier:
     devise_produit = "EUR"
 else:
     devise_produit = c_devise.radio(
@@ -204,6 +268,20 @@ else:
         help=f"{devise} : produit dans la devise du sous-jacent. EUR (quanto) : la performance est calculée "
              f"en {devise} et payée en euros, sans conversion : pas de risque de change pour l'investisseur.")
 quanto = devise_produit != devise
+
+# Panier : liste des actions (1re + autres) et corrélation historique sur les dates communes
+actions_panier = []  # (nom, ticker, données)
+correlation_estimee, source_correlation = None, "—"
+if panier:
+    actions_panier = [(nom, ticker, action)] + [
+        (c["nom"] if c else None, c["ticker"] if c else None, d) for c, d in autres_actions]
+    if panier_valide:
+        try:
+            correlation_estimee, n_rendements = correlation_panier(tuple(t for _, t, _ in actions_panier))
+            source_correlation = f"Yahoo Finance — {n_rendements} rendements quotidiens communs"
+        except Exception as erreur:
+            bandeau.warning(market_data.message_erreur_yahoo(erreur, "Historique pour la corrélation du panier")
+                            .replace("spot, vol et dividende", "les corrélations"))
 
 
 def charger_courbe(devise_courbe):
@@ -329,11 +407,100 @@ def afficher_sources():
             )
         if action.get("devise_cotation", devise) != devise:
             st.caption(f"Cotation Yahoo en {action['devise_cotation']} : cours et dividendes convertis en {devise}.")
+        if panier:
+            st.caption(f"Panier : le tableau ci-dessus décrit la 1re action ; les autres actions viennent aussi de "
+                       f"Yahoo Finance (cours, vol et dividende calculés de la même façon). Corrélations : "
+                       f"{source_correlation}, rendements log quotidiens sur les dates communes aux places.")
         st.caption("Vol : écart-type des rendements log quotidiens × √252. Dividende : dividendes des 12 derniers mois "
                    "/ spot, converti en taux continu. Taux EUR : courbe zéro-coupon BCE des obligations d'État AAA "
                    "de la zone euro. Taux USD : courbe du Trésor américain (taux « par », convertis en continu). "
                    "Taux interpolés à la maturité du produit. Toutes les valeurs sont modifiables "
                    "dans le bandeau.")
+
+
+def saisie_action_unique(c1, c2, c3, version, arrondi):
+    """Spot, vol et dividende d'une action seule (trois champs du bandeau)."""
+    spot = c1.number_input(f"Spot ({devise})", min_value=0.01, value=arrondi(action["spot"]), placeholder="à saisir",
+                           help="Pré-rempli avec le dernier cours différé (ou la dernière clôture).",
+                           key=f"mkt_spot_{version}")
+    if action.get("source_spot") == "dernier cours":
+        c1.caption(f"Dernier cours (différé) : {horodatage_fr(action.get('heure_spot'))}")
+    elif action.get("date"):
+        c1.caption(f"Clôture du {date_fr(action['date'])}")
+    else:
+        c1.caption("Pas de données : à saisir" if sous_jacent_choisi else "Aucun sous-jacent")
+    vol = c2.number_input("Vol (%)", 1.0, 150.0, arrondi(action["vol"], 100), 0.5, placeholder="à saisir",
+                          key=f"mkt_vol_{version}", help="Volatilité historique : écart-type des rendements quotidiens sur un "
+                                                       "an × √252.")
+    div = c3.number_input("Dividende (%)", 0.0, 20.0, arrondi(action["div_yield"], 100), 0.1,
+                          placeholder="à saisir",
+                          key=f"mkt_div_{version}", help="Taux de dividende continu : dividendes des 12 derniers mois / spot.")
+    return {"spot": spot, "vol": None if vol is None else vol / 100, "div": None if div is None else div / 100}
+
+
+def saisie_panier():
+    """
+    Panier : un petit tableau (une ligne par action : spot, vol, dividende, poids si panier pondéré)
+    et la matrice de corrélation. On modifie le triangle du haut ; celui du bas le recopie
+    (la matrice reste symétrique), la diagonale vaut 1.
+    """
+    def arrondi(x, facteur=1):
+        return None if x is None else round(facteur * x, 2)
+
+    gauche, droite = st.columns([3, 2])
+    lignes = []
+    with gauche:
+        # En-tête du tableau, puis une ligne par action (libellés des champs masqués, centrés sur la ligne)
+        entete = st.columns([2, 1, 1, 1, 1])
+        for colonne, titre in zip(entete, ["Action", f"Spot ({devise})", "Vol (%)", "Dividende (%)",
+                                           "Poids (%)" if type_panier == "pondere" else ""]):
+            colonne.caption(titre)
+        masque = "collapsed"
+        for k, (nom_k, ticker_k, donnees_k) in enumerate(actions_panier, start=1):
+            version_k = f"{k}_{ticker_k}_{donnees_k.get('heure_spot') or donnees_k.get('date') or 'vide'}"
+            cols = st.columns([2, 1, 1, 1, 1], vertical_alignment="center")
+            cols[0].markdown(f"**{k}.** {nom_k or 'à choisir'}" + (f" · `{ticker_k}`" if ticker_k else ""))
+            spot_k = cols[1].number_input(f"Spot ({devise})", min_value=0.01, value=arrondi(donnees_k["spot"]),
+                                          placeholder="à saisir", key=f"mkt_spot_{version_k}", label_visibility=masque)
+            vol_k = cols[2].number_input("Vol (%)", 1.0, 150.0, arrondi(donnees_k["vol"], 100), 0.5,
+                                         placeholder="à saisir", key=f"mkt_vol_{version_k}", label_visibility=masque,
+                                         help="Volatilité historique sur un an.")
+            div_k = cols[3].number_input("Dividende (%)", 0.0, 20.0, arrondi(donnees_k["div_yield"], 100), 0.1,
+                                         placeholder="à saisir", key=f"mkt_div_{version_k}", label_visibility=masque,
+                                         help="Taux de dividende continu.")
+            poids_k = None
+            if type_panier == "pondere":
+                poids_k = cols[4].number_input("Poids (%)", 0.0, 100.0, round(100 / nb_actions, 2), 5.0,
+                                               key=f"mkt_poids_{k}_{nb_actions}", label_visibility=masque,
+                                               help="Poids de l'action dans le panier ; total 100 %.")
+            lignes.append((nom_k, ticker_k, spot_k, vol_k, div_k, poids_k))
+    rho = {}
+    with droite:
+        noms_courts = [t or f"action {k}" for k, (_, t, _) in enumerate(actions_panier, start=1)]
+        # Clé : toutes les actions + version de l'estimation, pour repartir de la nouvelle estimation
+        # quand le panier change (sinon Streamlit garderait l'ancienne valeur, même vide)
+        version_rho = "_".join(noms_courts) + f"_{source_correlation}"
+        st.markdown("**Corrélations** (1 an, dates communes)",
+                    help=f"Source : {source_correlation}. Modifiez le triangle du haut ; la matrice reste "
+                         "symétrique. Elle doit être cohérente (définie positive).")
+        entete = st.columns([1.3] + [1] * nb_actions)
+        for j, n_j in enumerate(noms_courts):
+            entete[j + 1].caption(n_j)
+        for i, n_i in enumerate(noms_courts):
+            ligne = st.columns([1.3] + [1] * nb_actions, vertical_alignment="center")
+            ligne[0].caption(n_i)
+            for j in range(nb_actions):
+                if i == j:
+                    ligne[j + 1].caption("1")
+                elif j > i:
+                    defaut = None if correlation_estimee is None else round(float(correlation_estimee[i][j]), 2)
+                    rho[(i, j)] = ligne[j + 1].number_input(
+                        f"ρ {n_i} / {noms_courts[j]}", -1.0, 1.0, defaut, 0.05, placeholder="ρ",
+                        key=f"mkt_rho_{i}{j}_{version_rho}", label_visibility="collapsed")
+                else:
+                    valeur = rho.get((j, i))
+                    ligne[j + 1].caption("—" if valeur is None else nombre(valeur, 2))
+    return {"type": type_panier, "lignes": lignes, "rho": rho}
 
 
 def saisie_marche():
@@ -353,21 +520,12 @@ def saisie_marche():
 
     a_une_courbe = courbes.get(devise_produit) is not None
     c1, c2, c3, c4, c5, c6 = st.columns(6)
-    spot = c1.number_input(f"Spot ({devise})", min_value=0.01, value=arrondi(action["spot"]), placeholder="à saisir",
-                           help="Pré-rempli avec le dernier cours différé (ou la dernière clôture).",
-                           key=f"mkt_spot_{version}")
-    if action.get("source_spot") == "dernier cours":
-        c1.caption(f"Dernier cours (différé) : {horodatage_fr(action.get('heure_spot'))}")
-    elif action.get("date"):
-        c1.caption(f"Clôture du {date_fr(action['date'])}")
+    if panier:
+        c1.caption(f"**Panier {type_panier}** de {nb_actions} actions : spot, vol et dividende de chaque action, "
+                   f"et corrélations, ci-dessous.")
+        saisie = {}
     else:
-        c1.caption("Pas de données : à saisir" if sous_jacent_choisi else "Aucun sous-jacent")
-    vol = c2.number_input("Vol (%)", 1.0, 150.0, arrondi(action["vol"], 100), 0.5, placeholder="à saisir",
-                          key=f"mkt_vol_{version}", help="Volatilité historique : écart-type des rendements quotidiens sur un "
-                                                       "an × √252.")
-    div = c3.number_input("Dividende (%)", 0.0, 20.0, arrondi(action["div_yield"], 100), 0.1,
-                          placeholder="à saisir",
-                          key=f"mkt_div_{version}", help="Taux de dividende continu : dividendes des 12 derniers mois / spot.")
+        saisie = saisie_action_unique(c1, c2, c3, version, arrondi)
     taux = c4.number_input(f"Taux {devise_produit} (%)", -2.0, 15.0, value=None, step=0.1, key="mkt_taux",
                            placeholder="courbe" if a_une_courbe else "à saisir",
                            help=f"Taux sans risque {devise_produit}. Laisser vide pour prendre la courbe à la "
@@ -377,8 +535,9 @@ def saisie_marche():
                              help="Spread de crédit de l'émetteur : les flux qu'il paie sont actualisés à taux + spread.")
     marge = c6.number_input("Marge (%)", 0.0, 5.0, MARGE_DEFAUT, 0.1, key="mkt_marge",
                             help="Le produit est structuré pour valoir 100 × (1 − marge).")
-    saisie = {"spot": spot, "vol": None if vol is None else vol / 100, "div": None if div is None else div / 100,
-              "taux": None if taux is None else taux / 100, "spread": spread / 10_000, "marge": marge / 100}
+    saisie |= {"taux": None if taux is None else taux / 100, "spread": spread / 10_000, "marge": marge / 100}
+    if panier:
+        saisie["panier"] = saisie_panier()
     if quanto:
         c7, c8, c9, c10 = st.columns([1, 1, 1, 3])
         courbe_sj = courbes.get(devise) is not None
@@ -428,7 +587,13 @@ def construire_marche(saisie, maturite):
             st.stop()
         return taux, source
 
+    if "panier" in saisie and not panier_valide:
+        with zone_resultat:
+            st.error(f"**Choisissez les {nb_actions} actions du panier** dans le bandeau, toutes dans la même devise.")
+        st.stop()
     taux, source = taux_ou_saisie(saisie["taux"], devise_produit)
+    if "panier" in saisie:
+        return construire_panier(saisie, taux, source), source
     dividende = saisie["div"]
     if quanto:
         taux_sj, source_sj = taux_ou_saisie(saisie["taux_sj"], devise)
@@ -439,6 +604,67 @@ def construire_marche(saisie, maturite):
     marche = Market(spot=saisie["spot"], rate=taux, div_yield=dividende,
                     vol=saisie["vol"], funding_spread=saisie["spread"])
     return marche, source
+
+
+def construire_panier(saisie, taux, source):
+    """BasketMarket à partir du bandeau ; message clair (et arrêt) si une donnée manque ou est incohérente."""
+    p = saisie["panier"]
+    lignes = p["lignes"]
+    manquants = [f"{t} ({', '.join(n for n, v in (('spot', s), ('vol', v), ('dividende', d)) if v is None)})"
+                 for _, t, s, v, d, _ in lignes if None in (s, v, d)]
+    if any(r is None for r in p["rho"].values()):
+        manquants.append("corrélations")
+    erreur = None
+    if manquants:
+        erreur = "**Données manquantes**, à saisir dans le bandeau : " + ", ".join(manquants) + "."
+    else:
+        n = len(lignes)
+        correlation = np.eye(n)
+        for (i, j), r in p["rho"].items():
+            correlation[i, j] = correlation[j, i] = r
+        poids = None
+        if p["type"] == "pondere":
+            poids = tuple(l[5] / 100 for l in lignes)
+            if abs(sum(poids) - 1) > 1e-6:
+                erreur = f"**Poids du panier** : leur total doit faire 100 % (actuellement {nombre(100 * sum(poids))} %)."
+        if erreur is None:
+            try:
+                return BasketMarket(spots=tuple(l[2] for l in lignes), vols=tuple(l[3] / 100 for l in lignes),
+                                    div_yields=tuple(l[4] / 100 for l in lignes), correlation=correlation,
+                                    rate=taux, funding_spread=saisie["spread"], kind=p["type"], weights=poids,
+                                    names=tuple(l[0] for l in lignes))
+            except ValueError as e:
+                erreur = f"**Panier refusé** : {e}"
+    with zone_resultat:
+        st.error(erreur)
+    st.stop()
+
+
+NOMS_PANIER = {"worst-of": "Worst-of", "best-of": "Best-of", "pondere": "Panier pondéré"}
+
+
+def description_marche(m):
+    """Données de marché utilisées, pour la légende du résultat."""
+    # hasattr plutôt qu'isinstance : un résultat gardé en session peut venir d'une version précédente
+    # de la classe (rechargement du module après une mise à jour de l'app)
+    if hasattr(m, "correlation"):
+        actions = "; ".join(f"{n} : spot {nombre(s)} {devise}, vol {pct(v)}, dividende {pct(q)}"
+                            + (f", poids {pct(w, 0)}" if m.kind == "pondere" else "")
+                            for n, s, v, q, w in zip(m.names, m.spots, m.vols, m.div_yields, m.weights))
+        return f"{NOMS_PANIER[m.kind]} — {actions}; corrélation moyenne {nombre(m.correlation_moyenne(), 2)}"
+    return f"spot {nombre(m.spot)} {devise}, vol {pct(m.vol)}, dividende {pct(m.div_yield)}"
+
+
+def greeks_par_action(g, m):
+    """Lignes de la grille de résultats pour les greeks d'un panier : delta et vega par action, corrélation."""
+    lignes = []
+    for nom_k, delta_k, vega_k in zip(m.names, g["delta"], g["vega"]):
+        lignes += [(f"Delta {nom_k}", nombre(delta_k, 3), f"Variation du prix pour +1 % sur {nom_k}."),
+                   (f"Vega {nom_k}", nombre(vega_k, 3), f"Variation du prix pour +1 point de vol de {nom_k}.")]
+    lignes.append(("Sensibilité corrélation", "—" if g["correlation"] is None else nombre(g["correlation"], 3),
+                   "Variation du prix si toutes les corrélations montent de 10 points. Positive pour un "
+                   "worst-of : l'investisseur est « long corrélation »."))
+    return lignes
 
 
 JOURS_SEMAINE = ["L", "M", "M", "J", "V", "S", "D"]
@@ -489,7 +715,7 @@ def afficher_resultat(cle):
         m = resultat["marche"]
         st.caption(
             f"Pricé le {resultat['heure']} · {resultat['methode']} · "
-            f"spot {nombre(m.spot)} {devise}, vol {pct(m.vol)}, dividende {pct(m.div_yield)}, "
+            f"{description_marche(m)}, "
             f"taux {pct(m.rate, 3)} ({resultat['source_taux']}), spread {m.funding_spread * 10_000:.0f} bp, "
             f"marge {pct(resultat['marge'])}"
         )
@@ -527,7 +753,11 @@ def afficher_calendrier(tableau, cle, bourse=None):
 
 
 def entete_resultat(marche, source_taux, marge, methode):
-    return {"sous_jacent": f"{nom} ({ticker})" if sous_jacent_choisi else "données saisies à la main", "heure": datetime.now().strftime("%d/%m/%Y à %H:%M:%S"),
+    if isinstance(marche, BasketMarket):
+        libelle = f"{NOMS_PANIER[marche.kind]} {' / '.join(marche.names)}"
+    else:
+        libelle = f"{nom} ({ticker})" if sous_jacent_choisi else "données saisies à la main"
+    return {"sous_jacent": libelle, "heure": datetime.now().strftime("%d/%m/%Y à %H:%M:%S"),
             "marche": marche, "source_taux": source_taux, "marge": marge, "methode": methode}
 
 
@@ -535,7 +765,11 @@ with bandeau:
     # Ligne 2 : identité du sous-jacent ; ligne 3 : données de marché modifiables ; puis les sources
     cotation = (f" (cotée en {action['devise_cotation']})"
                 if action.get("devise_cotation", devise) != devise else "")
-    if sous_jacent_choisi:
+    if panier:
+        st.markdown(f"**{NOMS_PANIER[type_panier]}** de {nb_actions} actions : "
+                    + " · ".join(f"**{n}** `{t}`" if t else "à choisir" for n, t, _ in actions_panier)
+                    + f" — produit en {devise_produit}, nominal 100 {devise_produit}, probabilités risque-neutres")
+    elif sous_jacent_choisi:
         st.markdown(f"**{nom}** · `{ticker}` · {place} · {devise}{cotation} — produit en {devise_produit}"
                     + (" (quanto)" if quanto else "") + f", nominal 100 {devise_produit}, probabilités risque-neutres")
     else:
@@ -643,29 +877,40 @@ if produit == "Note à capital garanti":
             zone_resultat.error(str(erreur))
         else:
             participation = note.participation
-            S = marche.spot
-            # Greeks de la jambe optionnelle (formules fermées) : participation × (nominal / S) × (call ATM - call au cap)
-            params = (S, maturite, marche.rate, marche.div_yield, marche.vol)
-            g = bs_greeks(S, S, *params[1:], "call")
-            if cap is not None:
-                g_cap = bs_greeks(S, S * (1 + cap), *params[1:], "call")
-                g = {k: g[k] - g_cap[k] for k in g}
-            quantite = participation * note.notional / S
-            delta = quantite * g["delta"] * S * 0.01
-            gamma = quantite * g["gamma"] * (S * 0.01) ** 2
-            vega = quantite * g["vega"]
-            if note.conditional_coupon > 0:
-                # Coupons conditionnels : greeks par bump (seed fixe pour le Monte Carlo à mémoire).
-                # Les coupons garantis ne dépendent ni du spot ni de la vol.
-                v = note.conditional_coupons_value
-                haut, bas, centre = v(replace(marche, spot=S * 1.01)), v(replace(marche, spot=S * 0.99)), v(marche)
-                delta += (haut - bas) / 2
-                gamma += haut - 2 * centre + bas
-                vega += (v(replace(marche, vol=marche.vol + 0.01)) - v(replace(marche, vol=marche.vol - 0.01))) / 2
+            if isinstance(marche, BasketMarket):
+                # Panier : greeks par bump sur le prix Monte Carlo (mêmes tirages), action par action
+                S = 1.0  # graphique en performance du panier
+                lignes_greeks = greeks_par_action(greeks_panier(note.price, marche), marche)
+            else:
+                S = marche.spot
+                # Greeks de la jambe optionnelle (formules fermées) : participation × (nominal / S) × (call ATM - call au cap)
+                params = (S, maturite, marche.rate, marche.div_yield, marche.vol)
+                g = bs_greeks(S, S, *params[1:], "call")
+                if cap is not None:
+                    g_cap = bs_greeks(S, S * (1 + cap), *params[1:], "call")
+                    g = {k: g[k] - g_cap[k] for k in g}
+                quantite = participation * note.notional / S
+                delta = quantite * g["delta"] * S * 0.01
+                gamma = quantite * g["gamma"] * (S * 0.01) ** 2
+                vega = quantite * g["vega"]
+                if note.conditional_coupon > 0:
+                    # Coupons conditionnels : greeks par bump (seed fixe pour le Monte Carlo à mémoire).
+                    # Les coupons garantis ne dépendent ni du spot ni de la vol.
+                    v = note.conditional_coupons_value
+                    haut, bas, centre = v(replace(marche, spot=S * 1.01)), v(replace(marche, spot=S * 0.99)), v(marche)
+                    delta += (haut - bas) / 2
+                    gamma += haut - 2 * centre + bas
+                    vega += (v(replace(marche, vol=marche.vol + 0.01)) - v(replace(marche, vol=marche.vol - 0.01))) / 2
+                lignes_greeks = [
+                    ("Delta", nombre(delta, 3), "Variation du prix pour +1 % de spot."),
+                    ("Gamma", nombre(gamma, 4), "Variation du delta pour +1 % de spot."),
+                    ("Vega", nombre(vega, 3), "Variation du prix pour +1 point de vol."),
+                ]
             perfs = np.linspace(0.4, 2.0, 400)
-            methode = "formules fermées Black-Scholes" + (
+            methode = (f"Monte Carlo ({nombre(note.n_paths, 0)} trajectoires corrélées)"
+                       if isinstance(marche, BasketMarket) else "formules fermées Black-Scholes" + (
                 f" + Monte Carlo ({N_PATHS:,} trajectoires) pour le coupon à mémoire".replace(",", " ")
-                if note.memory and note.conditional_coupon > 0 else "")
+                if note.memory and note.conditional_coupon > 0 else ""))
             prix = [
                 ("Coupon conditionnel au pair", f"{pct(note.conditional_coupon)} / an",
                  "Taux annuel du coupon conditionnel qui fait valoir la note 100 × (1 - marge), "
@@ -689,11 +934,7 @@ if produit == "Note à capital garanti":
                 ]
             st.session_state["res_cpn"] = entete_resultat(marche, source_taux, saisie["marge"], methode) | {
                 "prix": prix,
-                "greeks": [
-                    ("Delta", nombre(delta, 3), "Variation du prix pour +1 % de spot."),
-                    ("Gamma", nombre(gamma, 4), "Variation du delta pour +1 % de spot."),
-                    ("Vega", nombre(vega, 3), "Variation du prix pour +1 point de vol."),
-                ],
+                "greeks": lignes_greeks,
                 "stats": stats,
                 "graphique": payoff_chart(perfs, [(note.payoff(perfs * S, S), "Note (hors coupons)", "-")],
                                           [(1 + cap, "cap")] if cap is not None else [], "Payoff à maturité"),
@@ -718,23 +959,31 @@ if produit == "Reverse convertible":
 
     if price:
         marche, source_taux = construire_marche(saisie, maturite)
-        brc = BarrierReverseConvertible(maturity=maturite, barrier=barriere,
+        brc = BarrierReverseConvertible(maturity=maturite, barrier=barriere, n_paths=N_PATHS,
                                         barrier_type="daily" if type_barriere == "Quotidienne" else "european")
         brc.coupon = brc.fair_coupon(marche, saisie["marge"])
         stats = brc.risk_stats(marche, n_paths=N_PATHS, seed=42)
         perfs = np.linspace(0.2, 1.5, 400)
         coupons_total = brc.notional * brc.coupon * maturite
         non_touchee = np.where(perfs >= barriere, brc.notional, np.nan) + coupons_total
-        touchee = brc.redemption(perfs * marche.spot, True, marche.spot) + coupons_total
+        touchee = brc.redemption(perfs, True, 1.0) + coupons_total  # en performance du sous-jacent
+        sur_panier = isinstance(marche, BasketMarket)
+        greeks_brc = []
+        if sur_panier:
+            moins = replace(brc, n_paths=N_PATHS_GREEKS_PANIER) if brc.barrier_type == "daily" else brc
+            greeks_brc = greeks_par_action(greeks_panier(moins.price, marche), marche)
         st.session_state["res_brc"] = entete_resultat(
             marche, source_taux, saisie["marge"],
+            f"Monte Carlo ({nombre(brc.n_paths, 0)} trajectoires corrélées"
+            + (f", greeks sur {nombre(N_PATHS_GREEKS_PANIER, 0)})" if brc.barrier_type == "daily" else ")")
+            if sur_panier else
             f"prix en formule fermée, statistiques Monte Carlo ({nombre(N_PATHS, 0)} trajectoires)") | {
             "prix": [
                 ("Coupon au pair", pct(brc.coupon), "Coupon annuel qui fait valoir le produit 100 × (1 - marge)."),
                 ("Put vendu", nombre(brc.put_value(marche)), "Valeur du put down-and-in vendu par l'investisseur."),
                 ("Zéro-coupon", nombre(brc.zero_coupon_value(marche)), "Remboursement du nominal, actualisé à taux + spread."),
             ],
-            "greeks": [],
+            "greeks": greeks_brc,
             "stats": [
                 ("Barrière touchée", pct(stats["proba_barriere_touchee"], 1), "Probabilité risque-neutre."),
                 ("Perte en capital", pct(stats["proba_perte_en_capital"], 1), "Probabilité risque-neutre."),
@@ -783,7 +1032,10 @@ if produit == "Autocall":
 
     # Strike, aussi HORS du formulaire : le calendrier des dates choisies dépend de la date de strike
     # et du mode de best strike, et doit s'afficher tout de suite.
-    calendrier_bourse = calendrier_du_ticker(ticker) if sous_jacent_choisi else WEEKENDS
+    if panier and panier_valide:  # une date n'est retenue que si toutes les places sont ouvertes
+        calendrier_bourse = calendrier_du_panier(tuple(t for _, t, _ in actions_panier))
+    else:
+        calendrier_bourse = calendrier_du_ticker(ticker) if sous_jacent_choisi else WEEKENDS
     with c_strike, st.container(border=True):
         st.markdown("**Strike**")
         c5, c6, c7 = st.columns(3)
@@ -899,7 +1151,8 @@ if produit == "Autocall":
         dates_rappel = dates[:-1][np.isfinite(niveaux[:-1])]  # dates où le rappel est possible
         premier_rappel = (f"{nombre(ac.anchor_offset() + dates_rappel[0], 2)} an" if len(dates_rappel) else "jamais")
         ac.coupon = ac.fair_coupon(marche, saisie["marge"], n_paths=N_PATHS)
-        greeks = ac.greeks(marche, n_paths=N_PATHS)
+        panier_quotidien = isinstance(marche, BasketMarket) and quotidienne
+        greeks = ac.greeks(marche, n_paths=N_PATHS_GREEKS_PANIER if panier_quotidien else N_PATHS)
         stats = ac.risk_stats(marche, n_paths=N_PATHS)
         perfs = np.linspace(0.2, 1.5, 400)
         if quotidienne:
@@ -920,13 +1173,14 @@ if produit == "Autocall":
             f"Autocall {type_ac} · protection {'quotidienne' if quotidienne else 'à maturité'} · "
             + (f"barrière finale abaissée à {pct(barriere_finale, 0)} · " if oxygene else "")
             + "".join(f"{o} · " for o in options_strike) + "Monte Carlo "
-            f"({nombre(N_PATHS, 0)} trajectoires{', 252 pas par an' if quotidienne else ''})") | {
+            f"({nombre(N_PATHS, 0)} trajectoires{', 252 pas par an' if quotidienne else ''}"
+            + (f", greeks sur {nombre(N_PATHS_GREEKS_PANIER, 0)}" if panier_quotidien else "") + ")") | {
             "prix": [
                 ("Coupon au pair", pct(ac.coupon), aide_coupon),
                 ("Rappel anticipé", pct(stats["proba_rappel_total"], 1), "Probabilité risque-neutre d'un rappel avant maturité."),
                 ("Durée de vie", f"{nombre(stats['duree_de_vie_moyenne'], 1)} ans", "Durée de vie moyenne du produit."),
             ],
-            "greeks": [
+            "greeks": greeks_par_action(greeks, marche) if isinstance(marche, BasketMarket) else [
                 ("Delta", nombre(greeks["delta"], 3), "Variation du prix pour +1 % de spot."),
                 ("Gamma", nombre(greeks["gamma"], 4), "Variation du delta pour +1 % de spot."),
                 ("Vega", nombre(greeks["vega"], 3), "Variation du prix pour +1 point de vol."),

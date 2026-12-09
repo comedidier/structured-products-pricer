@@ -290,7 +290,7 @@ Objectif : une adresse du type `https://structured-products-pricer.streamlit.app
 
 ---
 
-## Étape 13 : paniers, worst-of et best-of (3 actions maximum)
+## Étape 13 : paniers, worst-of et best-of (3 actions maximum) ✅ fait
 
 ### Les trois façons de combiner les performances
 

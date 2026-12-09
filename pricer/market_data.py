@@ -256,6 +256,42 @@ def quanto_parameters(stock_prices, fx_prices, window=TRADING_DAYS):
     return rho, vol_fx, len(rendements)
 
 
+def historical_correlation(prices, window=TRADING_DAYS):
+    """
+    Matrice de corrélation des rendements log quotidiens de plusieurs actions, sur un an.
+
+    prices : liste de pd.Series de cours (une par action, indexées par dates).
+    Les places n'ont pas les mêmes jours fériés : on ne garde que les DATES COMMUNES à toutes.
+    Renvoie (matrice numpy n × n, nombre de rendements utilisés).
+    """
+    import pandas as pd
+
+    def par_date(series):
+        series = series.dropna()
+        index = series.index
+        if getattr(index, "tz", None) is not None:
+            index = index.tz_localize(None)
+        series = pd.Series(series.to_numpy(), index=pd.DatetimeIndex(index).normalize())
+        return series[~series.index.duplicated(keep="last")]
+
+    communs = pd.concat([par_date(p) for p in prices], axis=1, join="inner").tail(window + 1)
+    rendements = np.log(communs).diff().dropna()
+    if len(rendements) < 20:
+        raise ValueError("pas assez de dates communes entre les actions pour estimer la corrélation")
+    return rendements.corr().to_numpy(), len(rendements)
+
+
+def fetch_correlation(tickers):
+    """Corrélation historique (1 an, dates communes) entre plusieurs actions, via Yahoo Finance."""
+    import yfinance as yf
+
+    cours = [yf.Ticker(t).history(period="13mo", auto_adjust=False)["Adj Close"] for t in tickers]
+    for ticker, serie in zip(tickers, cours):
+        if serie.dropna().empty:
+            raise ValueError(f"historique indisponible pour {ticker}")
+    return historical_correlation(cours)
+
+
 def quanto_div_yield(div_yield, rate_underlying, rate_product, rho, vol, vol_fx):
     """
     Dividende « quanto-ajusté » q' pour pricer un produit quanto avec les formules habituelles.

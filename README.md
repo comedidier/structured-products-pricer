@@ -24,6 +24,7 @@ Pricer de produits structurés en Python : formules fermées de Black-Scholes et
 - [x] Calendrier de l'autocall en tableau (dates, événements, barrières, coupons), téléchargeable en CSV et en Excel
 - [x] Jours de bourse de la place de cotation (jours fériés) et best strike sur dates choisies
 - [x] Best strike défini par sa date de fin (12 mois max), fixings mensuels, quotidiens ou choisis
+- [x] Paniers de 1 à 3 actions : worst-of, best-of, panier pondéré (corrélation, greeks par action)
 - [x] Autocall Athena (coupons « boule de neige » versés au rappel)
 - [x] Effet airbag sur l'autocall (perte calculée depuis la barrière de protection)
 - [x] Effet airbag / oxygène sur l'Athena (barrière finale abaissée à maturité)
@@ -188,13 +189,29 @@ La dernière date de strike est le dernier fixing du best strike, ou la date de 
 - le niveau initial plus bas rend le produit plus favorable : à calendrier identique, le coupon **baisse** avec la durée du best strike (ex. 8,8 % → 7,6 % de 0 à 5 mois, test `test_lookback_a_calendrier_identique_le_coupon_baisse`) ;
 - mais pendant le best strike, l'investisseur a payé le nominal sans toucher de coupon, et tous les flux arrivent plus tard. Avec le calendrier décalé, le coupon peut donc **monter** (7,1 % → 7,6 % avec 5 mois de best strike mensuel, test `test_lookback_calendrier_decale_le_coupon_peut_monter`).
 
-Exemple sur Accor (Phoenix 5 ans trimestriel, coupon 70 %, protection 60 %, strike aujourd'hui) : coupon au pair de 11,3 % sans best strike (calendrier à J+14), 9,7 % avec 2 mois de best strike quotidien (calendrier à partir du 42e jour ouvré) ; probabilité de perte de 7,5 % contre 13,3 %. Ici, l'effet du niveau initial l'emporte.
+Exemple sur Accor (Phoenix par défaut de l’app, barrière de coupon 70 %, protection 60 %, strike aujourd'hui) : coupon au pair de 11,3 % sans best strike (calendrier à J+14), 9,7 % avec 2 mois de best strike quotidien (calendrier à partir du 42e jour ouvré) ; probabilité de perte de 7,5 % contre 13,3 %. Ici, l'effet du niveau initial l'emporte.
 
 ## Jours de bourse et dates de best strike choisies
 
 Toutes les dates du calendrier (strike, fixings, observations, maturité) sont des **jours de bourse de la place de cotation** du sous-jacent : une date qui tombe un week-end ou un jour férié est décalée au jour de bourse suivant. Les jours fériés viennent de la librairie `exchange_calendars` (Paris `XPAR`, New York `XNYS`, Londres `XLON`, Suisse `XSWX`…), calculés jusqu'à 13 ans à l'avance. La place est retrouvée avec le suffixe du ticker Yahoo (`AC.PA` → Paris, `VOD.L` → Londres, pas de suffixe → New York) ; place inconnue : week-ends seulement. Exemple : une observation le lundi 25/12/2028 passe au mercredi 27/12 à Paris (le 26 est aussi fermé), mais au mardi 26/12 à New York.
 
 **Best strike sur dates choisies** (`lookback_frequency="custom"`, `lookback_dates`) : en plus de « quotidiens » et « mensuels », on coche les dates de fixing dans un calendrier, un onglet par mois, sur la période du best strike. Les jours de fermeture sont grisés et impossibles à cocher. Les dates passent au modèle en années (jours / 365) ; la simulation se fait sur ces dates (`simulate_gbm_on_grid`). Test : des dates choisies régulières (1, 2 et 3 mois, ou 21 jours sur 252) donnent exactement le même prix que le mode mensuel ou quotidien correspondant.
+
+## Paniers : worst-of, best-of et panier pondéré (jusqu'à 3 actions)
+
+Pour chaque action, la performance est Pᵢ = Sᵢ / Sᵢ₀. La performance du panier vaut :
+
+- **worst-of** : la plus mauvaise, min(Pᵢ). C'est le format le plus vendu : l'investisseur porte le risque de la plus mauvaise action, ce qui paie un coupon plus élevé ;
+- **best-of** : la meilleure, max(Pᵢ) ;
+- **panier pondéré** : Σ wᵢ Pᵢ, poids qui somment à 100 % (équipondéré par défaut).
+
+Toutes les règles des produits (rappel, coupon, protection, airbag, mémoire, best strike) s'appliquent à la performance du panier. Sous la protection, le remboursement vaut 100 × performance du panier (worst-of : celle de la plus mauvaise action). Barrière quotidienne : chaque jour, la performance du panier. Best strike : chaque action a son propre niveau de référence. Calendrier : une date n'est retenue que si **toutes** les places sont ouvertes.
+
+**Modèle** (`pricer/basket.py`) : un GBM par action, avec des chocs corrélés. On tire des normales indépendantes Z et on calcule Z_corr = Z Lᵀ, où L est la décomposition de Cholesky de la matrice de corrélation. Une matrice incohérente (non définie positive) est refusée avec un message clair ; une corrélation de 1 est acceptée. La corrélation est estimée sur un an de rendements log quotidiens, **sur les dates communes** aux places, et reste modifiable. Tous les produits sur panier passent par Monte Carlo ; avec une seule action, on retrouve exactement le produit actuel, sur les mêmes tirages (test).
+
+**Greeks** : delta et vega **par action**, et sensibilité à la corrélation (variation du prix si toutes les corrélations montent de 10 points). L'investisseur d'un worst-of est **« long corrélation »** : quand les actions bougent ensemble, il y a moins de chances qu'une seule s'effondre, donc le coupon au pair d'un worst-of baisse quand la corrélation monte.
+
+Exemple réel (09/12/2026, Phoenix par défaut de l’app, barrière de coupon 70 %, protection 60 %) : coupon au pair de 11,3 % sur Accor seule, **32,1 %** sur un worst-of Accor / Kering / SAP (corrélations 0,48, 0,16 et 0,16).
 
 ## Devises et produits quanto
 
@@ -254,4 +271,5 @@ demo.py                # démo et graphique de convergence
 - Courbe USD : taux « par » du Trésor, et non taux zéro-coupon (écart faible). Pas de courbe automatique en GBP ni en CHF : le taux est à saisir à la main.
 - **Quanto : corrélation estimée sur des clôtures non synchrones.** La clôture de la Bourse de New York (22 h à Paris) et celle du taux de change sur Yahoo ne tombent pas à la même heure. Une partie des mouvements communs se retrouve donc sur deux jours différents, ce qui tend à **sous-estimer** la corrélation ρ, et donc la correction de drift ρ σ σ_FX. Un desk utiliserait des prix synchrones ou des rendements sur plusieurs jours. ρ est modifiable dans le formulaire.
 - Données Yahoo Finance gratuites, sans garantie : cours **différés** (environ 15 minutes), parfois manquants ou corrigés après coup.
-- Un seul sous-jacent : les produits worst-of sur panier nécessiteront une simulation corrélée.
+- Paniers : toutes les actions doivent être dans la devise du produit (pas encore de panier multi-devises ni quanto). Corrélation historique constante, estimée sur des clôtures de places différentes (Paris et Francfort ferment à la même heure, mais pas Paris et New York).
+- Panier à barrière quotidienne : les greeks (14 repricings pour 3 actions) sont calculés sur 10 000 trajectoires au lieu de 50 000, pour rester à une vingtaine de secondes.

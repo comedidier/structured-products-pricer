@@ -67,6 +67,7 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
+from pricer.basket import BasketMarket, greeks_panier, simulate_basket_daily, simulate_basket_on_grid
 from pricer.market import Market
 from pricer.monte_carlo import simulate_gbm, simulate_gbm_on_grid
 
@@ -305,7 +306,47 @@ class Autocall:
         paquets de `batch_size` trajectoires, et une période d'observation à la fois :
         on ne garde que la perf en fin de période et le minimum courant.
         """
+        if isinstance(market, BasketMarket):
+            return self._to_perfs_panier(self._simulate_levels_panier(market, n_paths, seed, batch_size), market)
         return self._to_perfs(self._simulate_levels(market, n_paths, seed, batch_size))
+
+    # ------------------------------------------------------------------
+    # Panier (worst-of, best-of, pondéré) : mêmes règles, appliquées à la performance du panier
+    # ------------------------------------------------------------------
+    def _simulate_levels_panier(self, market: BasketMarket, n_paths, seed, batch_size=20_000):
+        """
+        Cours simulés de chaque action, en multiples de son cours au strike : (obs, lookback, path_min).
+        obs (n, n_obs, n_actions) ; lookback (n, n_fixings, n_actions) ou None ;
+        path_min : plus bas de la performance du panier (barrière quotidienne), ou None.
+        """
+        if self.strike_delay > 0:
+            # Strike dans le futur : le niveau initial bouge avec le spot, le delta est nul (comme une action seule)
+            market = replace(market, facteurs=None)
+        if self.lookback_period > 0:
+            t_lookback = self.lookback_times()
+            grille = np.concatenate([t_lookback, self.anchor_offset() + self.observation_dates()])
+            chemins = simulate_basket_on_grid(market, grille, n_paths, seed)
+            return chemins[:, len(t_lookback):, :], chemins[:, :len(t_lookback), :], None
+        if self.protection_barrier_type == "european":
+            grille = self.anchor_offset() + self.observation_dates()
+            return simulate_basket_on_grid(market, grille, n_paths, seed), None, None
+        jours_par_obs = round(252 / self.observation_frequency)
+        jours_ancrage = round(self.anchor_offset() * 252)
+        jours = [jours_par_obs + (jours_ancrage if i == 0 else 0) for i in range(len(self.observation_dates()))]
+        obs, plus_bas = simulate_basket_daily(market, jours, n_paths, seed, batch_size=batch_size)
+        return obs, None, plus_bas
+
+    @staticmethod
+    def _to_perfs_panier(niveaux, market: BasketMarket):
+        """
+        Performance du panier aux dates d'observation. Best strike : chaque action a son propre niveau
+        de référence, son plus bas entre le strike (1) et ses fixings.
+        """
+        obs, lookback, path_min = niveaux
+        reference = 1.0
+        if lookback is not None:
+            reference = np.minimum(1.0, lookback.min(axis=1))[:, None, :]
+        return market.combine(obs / reference), path_min
 
     def _to_perfs(self, niveaux, choc=0.0):
         """
@@ -412,6 +453,10 @@ class Autocall:
         """
         def prix(m):
             return self.price_mc(m, n_paths, seed)[0]
+
+        if isinstance(market, BasketMarket):
+            # Panier : delta et vega par action, sensibilité à la corrélation (mêmes tirages)
+            return greeks_panier(prix, market)
 
         # Le prix du produit dépend du spot seulement via les performances.
         # Bumper le spot de 1 % revient à multiplier les cours futurs par 1.01

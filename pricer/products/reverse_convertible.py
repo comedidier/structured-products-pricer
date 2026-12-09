@@ -23,6 +23,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from pricer.barriers import down_and_in_put, european_down_and_in_put
+from pricer.basket import BasketMarket, simulate_basket_daily
 from pricer.market import Market
 from pricer.monte_carlo import simulate_gbm
 
@@ -37,6 +38,8 @@ class BarrierReverseConvertible:
     barrier_type: str = "daily"  # "daily" (observée chaque jour) ou "european" (à maturité)
     coupon_frequency: int = 4  # nombre de coupons par an (4 = trimestriel)
     notional: float = 100.0
+    n_paths: int = 100_000  # Monte Carlo du put sur panier (une action seule : formule fermée)
+    seed: int | None = 0  # seed fixe : prix reproductible, greeks par bump sans bruit
 
     def __post_init__(self):
         """Vérifications faites automatiquement à la création du produit."""
@@ -77,7 +80,14 @@ class BarrierReverseConvertible:
         return self.coupon * self.annuity(market)
 
     def put_value(self, market: Market):
-        """Valeur du put down-and-in vendu par l'investisseur, pour tout le nominal."""
+        """
+        Valeur du put down-and-in vendu par l'investisseur, pour tout le nominal.
+        Panier : Monte Carlo sur la performance du panier (pas de formule fermée).
+        """
+        if isinstance(market, BasketMarket):
+            perf_T, touchee = self._simulate(market, self.n_paths, self.seed)
+            perte = self.notional - self.redemption(perf_T, touchee, 1.0)
+            return np.exp(-market.rate * self.maturity) * perte.mean()
         S0 = market.spot
         K, H = S0, self.barrier * S0
         params = (self.maturity, market.rate, market.div_yield, market.vol)
@@ -109,6 +119,12 @@ class BarrierReverseConvertible:
         tout simuler d'un coup prendrait plusieurs Go de mémoire.
         On ne garde que ce dont on a besoin : le niveau final et si la barrière a été touchée.
         """
+        if isinstance(market, BasketMarket):
+            # Panier : performance du panier en fin de vie et plus bas de la performance du panier
+            # (worst-of : chaque jour, la plus mauvaise des actions). Niveaux en multiples du départ.
+            fins, plus_bas = simulate_basket_daily(market, [self.n_steps()], n_paths, seed,
+                                                   dt=self.maturity / self.n_steps(), batch_size=batch_size)
+            return market.combine(fins[:, -1, :]), plus_bas < self.barrier
         rng = np.random.default_rng(seed)
         H = self.barrier * market.spot
         S_T_list, knocked_list = [], []
@@ -130,7 +146,8 @@ class BarrierReverseConvertible:
         on garde leur valeur exacte. On simule seulement la perte liée au put.
         """
         S_T, knocked_in = self._simulate(market, n_paths, seed)
-        perte = self.notional - self.redemption(S_T, knocked_in, market.spot)
+        S0 = 1.0 if isinstance(market, BasketMarket) else market.spot  # panier : en performance
+        perte = self.notional - self.redemption(S_T, knocked_in, S0)
         perte_actualisee = np.exp(-market.rate * self.maturity) * perte
 
         prix = self.zero_coupon_value(market) + self.coupons_value(market) - perte_actualisee.mean()
@@ -143,7 +160,8 @@ class BarrierReverseConvertible:
         Attention : ce sont des probabilités RISQUE-NEUTRES, pas des probabilités réelles.
         """
         S_T, knocked_in = self._simulate(market, n_paths, seed)
-        remboursement = self.redemption(S_T, knocked_in, market.spot)
+        S0 = 1.0 if isinstance(market, BasketMarket) else market.spot
+        remboursement = self.redemption(S_T, knocked_in, S0)
         en_perte = remboursement < self.notional
         return {
             "proba_barriere_touchee": knocked_in.mean(),

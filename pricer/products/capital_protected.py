@@ -42,6 +42,7 @@ import numpy as np
 from scipy.stats import norm
 
 from pricer.black_scholes import bs_price
+from pricer.basket import BasketMarket, simulate_basket_on_grid
 from pricer.market import Market
 from pricer.monte_carlo import simulate_gbm
 
@@ -109,7 +110,16 @@ class CapitalProtectedNote:
         return self.notional * self.protection * np.exp(-funding_rate * self.maturity)
 
     def option_value_per_participation(self, market: Market):
-        """Valeur de la jambe optionnelle pour une participation de 100 %."""
+        """
+        Valeur de la jambe optionnelle pour une participation de 100 %.
+        Panier : Monte Carlo sur la performance du panier à maturité (formule fermée : action seule).
+        """
+        if isinstance(market, BasketMarket):
+            perf_T = market.combine(simulate_basket_on_grid(market, [self.maturity], self.n_paths, self.seed)[:, -1, :])
+            hausse = np.maximum(perf_T - 1, 0.0)
+            if self.cap is not None:
+                hausse = np.minimum(hausse, self.cap)
+            return self.notional * np.exp(-market.rate * self.maturity) * hausse.mean()
         S0 = market.spot
         params = (self.maturity, market.rate, market.div_yield, market.vol)
 
@@ -136,7 +146,7 @@ class CapitalProtectedNote:
         t = self.conditional_dates()
         if len(t) == 0:
             return 0.0
-        if self.memory:
+        if self.memory or isinstance(market, BasketMarket):  # panier : pas de formule fermée
             return self.conditional_coupons_mc(market, coupon=1.0)[0]
         # Call digital : versé si S(t) >= B × S0, probabilité risque-neutre N(d2)
         d2 = (np.log(1 / self.coupon_barrier) + (market.rate - market.div_yield - market.vol ** 2 / 2) * t) \
@@ -160,9 +170,12 @@ class CapitalProtectedNote:
         dates = self.coupon_dates()
         if len(dates) == 0 or self.n_guaranteed == len(dates):
             return 0.0, 0.0
-        trajectoires = simulate_gbm(market.spot, market.rate, market.div_yield, market.vol,
-                                    dates[-1], n_steps=len(dates), n_paths=n_paths, seed=seed)
-        niveaux = trajectoires[:, 1 + self.n_guaranteed:] / market.spot  # aux dates conditionnelles
+        if isinstance(market, BasketMarket):  # performance du panier à chaque date de coupon
+            niveaux = market.combine(simulate_basket_on_grid(market, dates, n_paths, seed))[:, self.n_guaranteed:]
+        else:
+            trajectoires = simulate_gbm(market.spot, market.rate, market.div_yield, market.vol,
+                                        dates[-1], n_steps=len(dates), n_paths=n_paths, seed=seed)
+            niveaux = trajectoires[:, 1 + self.n_guaranteed:] / market.spot  # aux dates conditionnelles
         t = self.conditional_dates()
         coupon_periode = self.notional * coupon / self.coupon_frequency
         flux_actualises = np.zeros(n_paths)

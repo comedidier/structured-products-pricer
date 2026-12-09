@@ -100,6 +100,23 @@ class CalendrierBourse:
 WEEKENDS = CalendrierBourse()  # par défaut : week-ends seulement
 
 
+class CalendrierPanier(CalendrierBourse):
+    """
+    Calendrier d'un panier d'actions cotées sur plusieurs places : un jour n'est ouvert que si TOUTES
+    les places le sont. Une date fermée sur l'une d'elles passe au jour suivant où elles le sont toutes.
+    Ex. Paris + New York : le 26 décembre (fermé à Paris) et le 4 juillet (fermé à New York) sont sautés.
+    """
+
+    def __init__(self, calendriers):
+        uniques = list({c.code: c for c in calendriers}.values())  # une fois par place
+        self.calendriers = uniques
+        self.code = "+".join(str(c.code) for c in uniques)
+        self.nom = " + ".join(c.nom for c in uniques)
+
+    def est_ouvert(self, jour: date) -> bool:
+        return all(c.est_ouvert(jour) for c in self.calendriers)
+
+
 @lru_cache(maxsize=32)
 def _calendrier(code, nom, debut):
     return CalendrierBourse(code, nom, debut)
@@ -111,3 +128,11 @@ def calendrier_du_ticker(ticker: str) -> CalendrierBourse:
     if code is None:
         return WEEKENDS
     return _calendrier(code, nom, date.today())
+
+
+def calendrier_du_panier(tickers) -> CalendrierBourse:
+    """Calendrier commun aux places des tickers (une seule place : son propre calendrier)."""
+    calendriers = [calendrier_du_ticker(t) for t in tickers]
+    if len({c.code for c in calendriers}) == 1:
+        return calendriers[0]
+    return CalendrierPanier(calendriers)

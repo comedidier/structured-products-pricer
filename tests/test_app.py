@@ -833,3 +833,129 @@ def test_graphique_a_cote_du_resultat_et_calendrier_en_dessous(app):
 def test_libelles_courts_et_aide_en_infobulle(app):
     vol = champ(app, "Vol (")
     assert vol.label == "Vol (%)" and "historique" in vol.help
+
+
+# --- Étape 13 : paniers -------------------------------------------------------------------
+
+ACTIONS_PANIER = {
+    "accor": {"ticker": "AC.PA", "nom": "Accor", "place": "Paris", "devise": "EUR", "devise_cotation": "EUR"},
+    "sap": {"ticker": "SAP.DE", "nom": "SAP", "place": "XETRA", "devise": "EUR", "devise_cotation": "EUR"},
+    "kering": {"ticker": "KER.PA", "nom": "Kering", "place": "Paris", "devise": "EUR", "devise_cotation": "EUR"},
+    "apple": {"ticker": "AAPL", "nom": "Apple", "place": "NASDAQ", "devise": "USD", "devise_cotation": "USD"},
+}
+DONNEES_PANIER = {"AC.PA": dict(ACTION_FICTIVE), "SAP.DE": dict(ACTION_FICTIVE, spot=200.0, vol=0.30),
+                  "KER.PA": dict(ACTION_FICTIVE, spot=300.0, vol=0.35),
+                  "AAPL": dict(ACTION_FICTIVE, spot=180.0, devise="USD", devise_cotation="USD")}
+
+
+@pytest.fixture
+def app_panier(monkeypatch):
+    """Panier Accor / SAP (worst-of), données et corrélation fictives."""
+    monkeypatch.setattr(market_data, "search_underlyings", lambda requete: [ACTIONS_PANIER[requete.lower()]])
+    monkeypatch.setattr(market_data, "fetch_equity_data", lambda ticker: dict(DONNEES_PANIER[ticker]))
+    monkeypatch.setattr(market_data, "fetch_ecb_curve", lambda timeout=10: COURBE_FICTIVE)
+    monkeypatch.setattr(market_data, "fetch_correlation",
+                        lambda tickers: (np.full((len(tickers), len(tickers)), 0.5) + 0.5 * np.eye(len(tickers)), 251))
+    st.cache_data.clear()
+    at = AppTest.from_file(APP, default_timeout=180).run()
+    at.text_input(key="requete").input("accor").run()
+    at.selectbox(key="nb_actions").set_value(2).run()
+    at.text_input(key="requete_2").input("sap").run()
+    return at
+
+
+def champs_panier(at, libelle):
+    """Champs du tableau du panier (une ligne par action), dans l'ordre des actions."""
+    return [n for n in at.number_input if n.key.startswith(f"mkt_{libelle}_")]
+
+
+def test_une_action_par_defaut_pas_de_panier(app):
+    assert app.selectbox(key="nb_actions").value == 1
+    assert not [t for t in app.text_input if t.key == "requete_2"]
+
+
+def test_panier_bandeau(app_panier):
+    at = app_panier
+    assert not at.exception and not at.error
+    assert at.radio(key="type_panier").value == "Worst-of"
+    assert [n.value for n in champs_panier(at, "spot")] == [50.0, 200.0]
+    assert [n.value for n in champs_panier(at, "vol")] == [25.0, 30.0]
+    rho = [n for n in at.number_input if n.key.startswith("mkt_rho_")]
+    assert len(rho) == 1 and rho[0].value == 0.5  # triangle du haut seulement : la matrice reste symétrique
+    assert any("**Worst-of** de 2 actions" in m.value for m in at.markdown)
+
+
+@pytest.mark.parametrize("formulaire, premier", [("form_cpn", "Participation au pair"),
+                                                 ("form_brc", "Coupon au pair"),
+                                                 ("form_ac", "Coupon au pair")])
+def test_panier_pricing_et_greeks_par_action(app_panier, formulaire, premier):
+    cliquer_price(app_panier, formulaire)
+    assert not app_panier.error
+    resultats = metriques(app_panier)
+    assert premier in resultats
+    for nom in ("Accor", "SAP"):
+        assert f"Delta {nom}" in resultats and f"Vega {nom}" in resultats
+    assert resultats["Sensibilité corrélation"] != "—"
+    assert any("Worst-of Accor / SAP" in h.value for h in app_panier.subheader)
+    assert any("corrélation moyenne 0,50" in c.value for c in app_panier.caption)
+
+
+def test_worst_of_coupon_plus_eleve_que_l_action_seule(app_panier):
+    cliquer_price(app_panier, "form_ac")
+    worst = en_nombre(metrique(app_panier, "Coupon au pair"))
+    app_panier.selectbox(key="nb_actions").set_value(1).run()
+    cliquer_price(app_panier, "form_ac")
+    seule = en_nombre(metrique(app_panier, "Coupon au pair"))
+    assert worst > seule
+
+
+def test_panier_correlation_modifiable(app_panier):
+    cliquer_price(app_panier, "form_ac")
+    coupon_05 = en_nombre(metrique(app_panier, "Coupon au pair"))
+    next(n for n in app_panier.number_input if n.key.startswith("mkt_rho_")).set_value(0.9).run()
+    cliquer_price(app_panier, "form_ac")
+    assert en_nombre(metrique(app_panier, "Coupon au pair")) < coupon_05  # worst-of : long corrélation
+
+
+def test_panier_matrice_incoherente_refusee(app_panier):
+    app_panier.selectbox(key="nb_actions").set_value(3).run()
+    app_panier.text_input(key="requete_3").input("kering").run()
+    rho = sorted((n for n in app_panier.number_input if n.key.startswith("mkt_rho_")), key=lambda n: n.key)
+    for champ_rho, valeur in zip(rho, (0.9, 0.9, -0.9)):  # (1,2), (1,3), (2,3)
+        champ_rho.set_value(valeur)
+    rho[-1].run()
+    cliquer_price(app_panier, "form_cpn")
+    assert any("Panier refusé" in e.value and "pas définie positive" in e.value for e in app_panier.error)
+    assert not metriques(app_panier)
+
+
+def test_panier_pondere_poids(app_panier):
+    app_panier.radio(key="type_panier").set_value("Pondéré").run()
+    poids = champs_panier(app_panier, "poids")
+    assert [p.value for p in poids] == [50.0, 50.0]
+    poids[0].set_value(70.0).run()
+    cliquer_price(app_panier, "form_cpn")
+    assert any("total doit faire 100 %" in e.value for e in app_panier.error)
+    champs_panier(app_panier, "poids")[1].set_value(30.0).run()
+    cliquer_price(app_panier, "form_cpn")
+    assert "Participation au pair" in metriques(app_panier)
+    assert any("poids 70 %" in c.value for c in app_panier.caption)
+
+
+def test_panier_multi_devises_refuse(app_panier):
+    app_panier.text_input(key="requete_2").input("apple").run()
+    assert any("Panier multi-devises pas encore géré" in e.value for e in app_panier.error)
+    cliquer_price(app_panier, "form_cpn")
+    assert any("Choisissez les 2 actions du panier" in e.value for e in app_panier.error)
+    assert not metriques(app_panier)
+
+
+def test_panier_action_manquante(app_panier):
+    app_panier.selectbox(key="nb_actions").set_value(3).run()
+    cliquer_price(app_panier, "form_cpn")
+    assert any("Choisissez les 3 actions du panier" in e.value for e in app_panier.error)
+
+
+def test_panier_calendrier_commun_aux_places(app_panier):
+    cliquer_price(app_panier, "form_ac")
+    assert any("Euronext Paris + Xetra (Francfort)" in c.value for c in app_panier.caption)
