@@ -8,9 +8,13 @@ import pandas as pd
 import pytest
 
 from pricer.products.autocall import Autocall, step_down_barriers
-from pricer.schedule import calendrier_autocall, en_csv, en_excel, jour_ouvre_suivant
+from pricer.schedule import (calendrier_autocall, date_ancrage, delai_ancrage, en_csv, en_excel,
+                             jour_ouvre_suivant)
 
 STRIKE = date(2026, 12, 9)  # un mercredi
+# « Aujourd'hui » fixé dans les tests (sinon le tableau changerait chaque jour). Un mois avant le
+# strike : le strike est après J+14, l'ancrage du calendrier est donc le strike lui-même.
+AVANT = date(2026, 11, 9)
 
 
 def phoenix(**kwargs):
@@ -20,7 +24,7 @@ def phoenix(**kwargs):
 
 
 def test_nombre_de_lignes_et_ordre_des_dates():
-    tableau = calendrier_autocall(phoenix(), STRIKE)
+    tableau = calendrier_autocall(phoenix(), STRIKE, AVANT)
     assert len(tableau) == 1 + 8  # strike + 8 observations trimestrielles sur 2 ans
     assert tableau["Date"].is_monotonic_increasing
     assert tableau["Événement"].iloc[0] == "Strike"
@@ -29,7 +33,7 @@ def test_nombre_de_lignes_et_ordre_des_dates():
 
 
 def test_barriere_de_rappel_vide_pendant_le_non_rappel():
-    observations = calendrier_autocall(phoenix(no_call_periods=3), STRIKE).iloc[1:]
+    observations = calendrier_autocall(phoenix(no_call_periods=3), STRIKE, AVANT).iloc[1:]
     rappel = observations["Barrière de rappel (%)"]
     assert rappel.iloc[:3].isna().all()
     assert (observations["Événement"].iloc[:3] == "Observation coupon").all()
@@ -40,7 +44,7 @@ def test_barriere_de_rappel_vide_pendant_le_non_rappel():
 def test_niveaux_du_step_down():
     dates = np.arange(1, 9) / 4
     ac = phoenix(no_call_periods=0, autocall_barrier=step_down_barriers(dates, 1.0, 0.02))
-    rappel = calendrier_autocall(ac, STRIKE)["Barrière de rappel (%)"].iloc[1:-1]
+    rappel = calendrier_autocall(ac, STRIKE, AVANT)["Barrière de rappel (%)"].iloc[1:-1]
     attendu = 100 * np.asarray(step_down_barriers(dates, 1.0, 0.02))[:-1]
     np.testing.assert_allclose(rappel.to_numpy(), attendu)  # 100, 100, 100, 100, 98, 98, 98
     assert rappel.iloc[0] > rappel.iloc[-1]  # la barrière baisse
@@ -48,14 +52,14 @@ def test_niveaux_du_step_down():
 
 def test_protection_seulement_a_maturite_avec_son_type():
     for type_barriere, libelle in [("european", "européenne (à maturité)"), ("daily", "quotidienne")]:
-        tableau = calendrier_autocall(phoenix(protection_barrier_type=type_barriere), STRIKE)
+        tableau = calendrier_autocall(phoenix(protection_barrier_type=type_barriere), STRIKE, AVANT)
         assert tableau["Barrière de protection (%)"].iloc[:-1].isna().all()
         assert tableau["Barrière de protection (%)"].iloc[-1] == pytest.approx(60)
         assert tableau["Type de protection"].iloc[-1] == libelle
 
 
 def test_coupons_phoenix():
-    tableau = calendrier_autocall(phoenix(), STRIKE).iloc[1:]
+    tableau = calendrier_autocall(phoenix(), STRIKE, AVANT).iloc[1:]
     assert (tableau["Barrière de coupon (%)"] == 70).all()
     assert tableau["Coupon versé (%)"].to_numpy() == pytest.approx(2.0)  # 8 % / 4
 
@@ -64,7 +68,7 @@ def test_coupons_athena():
     """Athena : coupon versé en cas de rappel = i × coupon de la période ; barrière de coupon à maturité."""
     ac = Autocall(maturity=1, observation_frequency=4, coupon=0.10, coupon_type="athena",
                   final_coupon_barrier=0.80, no_call_periods=1)
-    observations = calendrier_autocall(ac, STRIKE).iloc[1:]
+    observations = calendrier_autocall(ac, STRIKE, AVANT).iloc[1:]
     assert observations["Événement"].tolist() == [
         "Observation (non-rappel)", "Observation coupon + rappel", "Observation coupon + rappel", "Maturité"]
     assert np.isnan(observations["Coupon versé (%)"].iloc[0])  # pas de rappel, donc rien de versé
@@ -75,7 +79,7 @@ def test_coupons_athena():
 
 def test_best_strike_quotidien():
     """1 mois de best strike quotidien = 21 fixings, les jours ouvrés après le strike, avant la 1re observation."""
-    tableau = calendrier_autocall(phoenix(lookback_period=1 / 12, lookback_frequency="daily"), STRIKE)
+    tableau = calendrier_autocall(phoenix(lookback_period=1 / 12, lookback_frequency="daily"), STRIKE, AVANT)
     fixings = tableau[tableau["Événement"] == "Fixing best strike"]["Date"]
     assert len(fixings) == 21
     assert fixings.iloc[0] == date(2026, 12, 10)
@@ -86,7 +90,7 @@ def test_best_strike_quotidien():
 
 def test_best_strike_mensuel():
     tableau = calendrier_autocall(phoenix(lookback_period=2 / 12, lookback_frequency="monthly",
-                                          observation_frequency=2, no_call_periods=0), STRIKE)
+                                          observation_frequency=2, no_call_periods=0), STRIKE, AVANT)
     fixings = tableau[tableau["Événement"] == "Fixing best strike"]["Date"].tolist()
     assert fixings == [date(2027, 1, 11), date(2027, 2, 9)]  # 9/1/2027 est un samedi -> lundi 11
 
@@ -98,14 +102,14 @@ def test_jour_ouvre_suivant():
 
 
 def test_strike_un_samedi():
-    tableau = calendrier_autocall(phoenix(lookback_period=1 / 12), date(2026, 12, 12))
+    tableau = calendrier_autocall(phoenix(lookback_period=1 / 12), date(2026, 12, 12), AVANT)
     assert tableau["Date"].iloc[0] == date(2026, 12, 14)
     assert tableau["Date"].iloc[1] == date(2026, 12, 15)  # 1er fixing le lendemain du strike décalé
     assert tableau["Date"].is_unique
 
 
 def test_export_csv():
-    texte = en_csv(calendrier_autocall(phoenix(), STRIKE)).decode("utf-8-sig")
+    texte = en_csv(calendrier_autocall(phoenix(), STRIKE, AVANT)).decode("utf-8-sig")
     lignes = texte.splitlines()
     assert lignes[0].startswith("Date;Événement;Barrière de rappel (%)")
     assert lignes[1].startswith("09/12/2026;Strike")
@@ -113,8 +117,60 @@ def test_export_csv():
 
 
 def test_export_excel():
-    tableau = calendrier_autocall(phoenix(), STRIKE)
+    tableau = calendrier_autocall(phoenix(), STRIKE, AVANT)
     relu = pd.read_excel(BytesIO(en_excel(tableau)))
     assert relu.columns.tolist() == tableau.columns.tolist()
     assert len(relu) == len(tableau)
     assert relu["Date"].iloc[0] == pd.Timestamp(STRIKE)  # une vraie date, pas du texte
+
+
+
+# --- Étape 9d : calendrier calé sur le best strike ----------------------------------------
+# Ancrage = max(dernière date de strike, aujourd'hui + 14 jours)
+
+def test_ancrage_a_j_plus_14_si_le_strike_est_plus_proche():
+    aujourd_hui = date(2026, 12, 9)
+    ac = phoenix(maturity=1)
+    assert date_ancrage(ac, aujourd_hui, aujourd_hui) == date(2026, 12, 23)  # strike aujourd'hui
+    assert date_ancrage(ac, date(2026, 12, 16), aujourd_hui) == date(2026, 12, 23)  # strike dans 7 jours
+    tableau = calendrier_autocall(ac, aujourd_hui, aujourd_hui)
+    assert tableau["Date"].iloc[0] == aujourd_hui  # le strike reste aujourd'hui
+    assert tableau["Date"].iloc[1] == date(2027, 3, 23)  # 1re observation : ancrage + 3 mois
+    assert delai_ancrage(ac, aujourd_hui, aujourd_hui) == pytest.approx(14 / 365)
+
+
+def test_ancrage_sur_le_dernier_fixing_du_best_strike():
+    aujourd_hui = date(2026, 12, 9)
+    ac = phoenix(lookback_period=2 / 12, lookback_frequency="monthly")
+    # Fixings le 11/01/2027 (le 9 est un samedi) et le 09/02/2027 : ancrage le 09/02/2027
+    assert date_ancrage(ac, aujourd_hui, aujourd_hui) == date(2027, 2, 9)
+    observations = calendrier_autocall(ac, aujourd_hui, aujourd_hui)
+    observations = observations[observations["Événement"].str.startswith(("Observation", "Maturité"))]
+    assert observations["Date"].iloc[0] == date(2027, 5, 10)  # 09/05/2027 est un dimanche -> lundi 10
+    assert delai_ancrage(ac, aujourd_hui, aujourd_hui) == pytest.approx(62 / 365)
+
+
+def test_ancrage_sur_le_strike_s_il_est_apres_j_plus_14():
+    assert date_ancrage(phoenix(), STRIKE, AVANT) == STRIKE
+    assert delai_ancrage(phoenix(), STRIKE, AVANT) == 0.0
+
+
+def test_dates_d_observation_et_maturite_depuis_l_ancrage():
+    """Strike aujourd'hui, best strike quotidien d'un mois : observations = dernier fixing + 3, 6... mois."""
+    aujourd_hui = date(2026, 12, 9)
+    ac = phoenix(maturity=1, lookback_period=1 / 12, lookback_frequency="daily")
+    tableau = calendrier_autocall(ac, aujourd_hui, aujourd_hui)
+    dernier_fixing = tableau[tableau["Événement"] == "Fixing best strike"]["Date"].iloc[-1]
+    assert dernier_fixing == date(2027, 1, 7)  # 21e jour ouvré après le 09/12/2026 (week-ends sautés)
+    assert date_ancrage(ac, aujourd_hui, aujourd_hui) == dernier_fixing
+    observations = tableau["Date"].iloc[-4:].tolist()
+    assert observations == [date(2027, 4, 7), date(2027, 7, 7), date(2027, 10, 7), date(2028, 1, 7)]
+    assert tableau["Événement"].iloc[-1] == "Maturité"  # maturité = ancrage + 1 an
+
+
+def test_delai_jamais_avant_la_fin_du_best_strike_du_modele():
+    """Les jours calendaires du best strike peuvent être un peu moins que lookback_period × 365."""
+    aujourd_hui = date(2026, 12, 9)
+    ac = phoenix(lookback_period=1 / 12, lookback_frequency="daily")
+    assert delai_ancrage(ac, aujourd_hui, aujourd_hui) >= ac.lookback_period
+    Autocall(**{**ac.__dict__, "calendar_start": delai_ancrage(ac, aujourd_hui, aujourd_hui)})  # accepté

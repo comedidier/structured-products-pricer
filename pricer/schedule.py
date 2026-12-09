@@ -2,9 +2,11 @@
 Calendrier d'un autocall sous forme de tableau (une ligne par événement), comme dans un
 term sheet ou un fichier Excel de desk.
 
-Les dates du pricer sont des fractions d'année depuis la date de strike (0.25, 0.5...).
+Les dates du pricer sont des fractions d'année (0.25, 0.5...).
 Ici, on les convertit en vraies dates calendaires :
-  - observations : date de strike + 3, 6, 9... mois (selon la fréquence) ;
+  - ancrage du calendrier = max(dernière date de strike, aujourd'hui + 14 jours), où la dernière
+    date de strike est le dernier fixing du best strike, ou la date de strike sans best strike ;
+  - observations : ancrage + 3, 6, 9... mois (selon la fréquence) ; maturité : ancrage + durée ;
   - best strike quotidien : les N jours ouvrés qui suivent le strike (N = 21 par mois,
     comme dans la simulation qui compte 252 jours par an) ;
   - best strike mensuel : date de strike + 1, 2... mois.
@@ -19,6 +21,8 @@ from datetime import date, timedelta
 
 import numpy as np
 import pandas as pd
+
+DELAI_MINIMUM = timedelta(days=14)  # le calendrier ne commence jamais avant aujourd'hui + 14 jours
 
 COLONNES = ["Date", "Événement", "Barrière de rappel (%)", "Barrière de coupon (%)",
             "Coupon versé (%)", "Barrière de protection (%)", "Type de protection"]
@@ -48,9 +52,31 @@ def dates_fixings_best_strike(ac, date_strike: date) -> list[date]:
     return [d.date() for d in pd.bdate_range(debut, periods=n)]
 
 
-def calendrier_autocall(ac, date_strike: date) -> pd.DataFrame:
+def date_ancrage(ac, date_strike: date, aujourd_hui: date | None = None) -> date:
+    """
+    Date d'ancrage du calendrier d'observations : max(dernière date de strike, aujourd'hui + 14 jours).
+    Dernière date de strike : dernier fixing du best strike, ou la date de strike (décalée au jour ouvré).
+    """
+    aujourd_hui = aujourd_hui or date.today()
+    fixings = dates_fixings_best_strike(ac, date_strike)
+    derniere_date_strike = fixings[-1] if fixings else jour_ouvre_suivant(date_strike)
+    return max(derniere_date_strike, aujourd_hui + DELAI_MINIMUM)
+
+
+def delai_ancrage(ac, date_strike: date, aujourd_hui: date | None = None) -> float:
+    """
+    Délai (en années) entre la date de strike et l'ancrage, à passer au modèle (Autocall.calendar_start).
+    Jamais avant la fin du best strike du modèle (les fixings sont comptés en jours ouvrés dans le tableau
+    et en 1/252 d'année dans le modèle : les deux peuvent différer d'un jour ou deux).
+    """
+    jours = (date_ancrage(ac, date_strike, aujourd_hui) - date_strike).days
+    return max(jours / 365, ac.lookback_period)
+
+
+def calendrier_autocall(ac, date_strike: date, aujourd_hui: date | None = None) -> pd.DataFrame:
     """
     Tableau du calendrier de l'autocall `ac`, à partir de sa date de strike.
+    Les observations partent de la date d'ancrage (voir date_ancrage).
 
     Colonnes (niveaux en % du niveau initial ; coupon en % du nominal ; vide = sans objet) :
       - Barrière de rappel : vide pendant le non-rappel et à maturité (plus de rappel) ;
@@ -65,13 +91,14 @@ def calendrier_autocall(ac, date_strike: date) -> pd.DataFrame:
     lignes = [{"Date": d, "Événement": "Fixing best strike"} for d in dates_fixings_best_strike(ac, date_strike)]
     lignes.insert(0, {"Date": jour_ouvre_suivant(date_strike), "Événement": "Strike"})
 
+    ancrage = date_ancrage(ac, date_strike, aujourd_hui)
     dates = ac.observation_dates()
     niveaux = ac.autocall_levels()
     coupon_periode = 100 * ac.coupon / ac.observation_frequency
     for i, t in enumerate(dates):
         maturite = i == len(dates) - 1
         rappel_possible = not maturite and np.isfinite(niveaux[i])
-        ligne = {"Date": jour_ouvre_suivant(ajouter_mois(date_strike, round(12 * t)))}
+        ligne = {"Date": jour_ouvre_suivant(ajouter_mois(ancrage, round(12 * t)))}
         if maturite:
             ligne["Événement"] = "Maturité"
         elif rappel_possible:

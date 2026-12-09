@@ -155,9 +155,19 @@ Exemple sur Accor (Phoenix 5 ans, coupon 70 %, protection 60 %) : coupon au pair
 
 **Strike dans le futur** (`strike_delay`) : le niveau initial sera fixé plus tard, mais tout le produit est en % de ce niveau, donc il se price dès aujourd'hui. Dans le modèle (GBM), les performances après le strike ne dépendent pas du niveau au strike : seule l'actualisation change. Le test le vérifie exactement (prix = prix d'un strike immédiat × e^(−(r + spread) × délai)). Le nominal étant payé au strike, le coupon au pair ne change qu'à travers le taux, lu sur la courbe au délai + maturité. Le delta est nul avant le strike.
 
-**Best strike** (`lookback_period`, `lookback_frequency`) : le niveau initial est le **plus bas** des cours pendant une période après le strike (clôtures quotidiennes ou mensuelles). Toutes les barrières sont en % de ce niveau, plus bas : rappel plus probable, protection mieux placée, coupon au pair plus bas. Le calendrier d'observations ne change pas ; la période doit se terminer avant la 1re observation. Simulation sur une grille de dates quelconque (`simulate_gbm_on_grid`).
+**Best strike** (`lookback_period`, `lookback_frequency`) : le niveau initial est le **plus bas** des cours pendant une période après le strike (clôtures quotidiennes ou mensuelles). Toutes les barrières sont en % de ce niveau, plus bas : rappel plus probable, protection mieux placée. Simulation sur une grille de dates quelconque (`simulate_gbm_on_grid`).
 
-Exemple sur Accor (Phoenix 5 ans trimestriel, coupon 70 %, protection 60 %) : coupon au pair de 6,7 % avec 2 mois de best strike quotidien, contre 10,9 % sans ; probabilité de perte de 4,3 % contre 12,8 %.
+**Calendrier calé sur le best strike** (`calendar_start`) : les observations partent d'une date d'ancrage, et non du strike :
+
+> ancrage = max(dernière date de strike, aujourd'hui + 14 jours)
+
+La dernière date de strike est le dernier fixing du best strike, ou la date de strike sans best strike. Observations : ancrage + 1 période, + 2 périodes… ; maturité : ancrage + durée du produit. La règle est calculée sur les vraies dates dans `pricer/schedule.py`, puis passée au modèle en années : le tableau du calendrier et le prix utilisent le même ancrage.
+
+**Deux effets opposés** sur le coupon au pair :
+- le niveau initial plus bas rend le produit plus favorable : à calendrier identique, le coupon **baisse** avec la durée du best strike (ex. 8,8 % → 7,6 % de 0 à 5 mois, test `test_lookback_a_calendrier_identique_le_coupon_baisse`) ;
+- mais pendant le best strike, l'investisseur a payé le nominal sans toucher de coupon, et tous les flux arrivent plus tard. Avec le calendrier décalé, le coupon peut donc **monter** (7,1 % → 7,6 % avec 5 mois de best strike mensuel, test `test_lookback_calendrier_decale_le_coupon_peut_monter`).
+
+Exemple sur Accor (Phoenix 5 ans trimestriel, coupon 70 %, protection 60 %, strike aujourd'hui) : coupon au pair de 11,3 % sans best strike (calendrier à J+14), 9,7 % avec 2 mois de best strike quotidien (calendrier à partir du 42e jour ouvré) ; probabilité de perte de 7,5 % contre 13,3 %. Ici, l'effet du niveau initial l'emporte.
 
 ## Devises et produits quanto
 

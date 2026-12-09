@@ -538,12 +538,85 @@ def test_lookback_nul_meme_prix():
     assert nul.price_mc(MKT, n_paths=20_000, seed=8) == sans.price_mc(MKT, n_paths=20_000, seed=8)
 
 
-def test_lookback_coupon_au_pair_baisse_avec_la_duree():
-    """Plus la période est longue, plus le niveau initial est bas : produit plus favorable, coupon plus bas."""
-    base = PhoenixAutocall(maturity=5, observation_frequency=2)
+def test_lookback_a_calendrier_identique_le_coupon_baisse():
+    """
+    Effet du niveau de référence seul : même calendrier (ancrage à 5 mois du strike), best strike de
+    plus en plus long -> niveau initial plus bas, produit plus favorable, coupon au pair plus bas.
+    """
+    base = PhoenixAutocall(maturity=5, observation_frequency=2, calendar_start=5 / 12)
     coupons = [replace(base, lookback_period=mois / 12, lookback_frequency="monthly").fair_coupon(MKT, n_paths=50_000)
                for mois in (0, 1, 3, 5)]
     assert coupons == sorted(coupons, reverse=True)
+
+
+def test_lookback_calendrier_decale_le_coupon_peut_monter():
+    """
+    Étape 9d : le calendrier part de la fin du best strike. Pendant le best strike, l'investisseur a payé
+    sans toucher de coupon (et les coupons sont actualisés plus loin) : avec 5 mois de best strike, cet
+    effet l'emporte sur le niveau de référence plus bas, le coupon au pair MONTE (environ 7,1 % -> 7,6 %).
+    """
+    base = PhoenixAutocall(maturity=5, observation_frequency=2)
+    sans = base.fair_coupon(MKT, n_paths=50_000)
+    best_5_mois = replace(base, lookback_period=5 / 12, lookback_frequency="monthly").fair_coupon(MKT, n_paths=50_000)
+    assert best_5_mois > sans + 0.003
+
+
+# --- Ancrage du calendrier (étape 9d) ---------------------------------------------------
+
+def test_ancrage_par_defaut_fin_du_best_strike():
+    assert PhoenixAutocall().anchor_offset() == 0.0
+    assert PhoenixAutocall(lookback_period=3 / 12, lookback_frequency="monthly").anchor_offset() == 3 / 12
+    assert PhoenixAutocall(lookback_period=1 / 12, lookback_frequency="monthly",
+                           calendar_start=0.2).anchor_offset() == 0.2
+
+
+def test_ancrage_avant_la_fin_du_best_strike_refuse():
+    with pytest.raises(ValueError, match="avant la fin du best strike"):
+        PhoenixAutocall(lookback_period=3 / 12, lookback_frequency="monthly", calendar_start=0.1)
+
+
+def test_best_strike_plus_long_qu_une_periode_accepte():
+    """L'ancienne contrainte (best strike fini avant la 1re observation) n'existe plus."""
+    produit = PhoenixAutocall(maturity=2, observation_frequency=4, lookback_period=6 / 12,
+                              lookback_frequency="monthly")
+    assert np.isfinite(produit.fair_coupon(MKT, n_paths=5_000))
+
+
+def test_ancrage_decale_l_actualisation():
+    """Ancrage à 0,5 an : un rappel à la 1re date (0,25 an après l'ancrage) est payé 0,75 an après le strike."""
+    produit = PhoenixAutocall(maturity=1, coupon=0.08, observation_frequency=4, calendar_start=0.5)
+    flux = produit.cash_flows(np.array([[1.05, 0.0, 0.0, 0.0]]), MKT)["pv"][0]
+    taux = MKT.rate + MKT.funding_spread
+    assert flux == pytest.approx(102.0 * np.exp(-taux * 0.75))
+
+
+def test_ancrage_decale_la_simulation():
+    """Avec un ancrage, la 1re observation est simulée à ancrage + 1 période : dispersion plus grande."""
+    sans = PhoenixAutocall(maturity=1, observation_frequency=4)
+    decale = replace(sans, calendar_start=0.75)
+    vol_sans = np.log(sans.simulate_perfs(MKT, n_paths=50_000, seed=3)[:, 0]).std()
+    vol_decale = np.log(decale.simulate_perfs(MKT, n_paths=50_000, seed=3)[:, 0]).std()
+    assert vol_sans == pytest.approx(MKT.vol * np.sqrt(0.25), rel=0.02)
+    assert vol_decale == pytest.approx(MKT.vol * np.sqrt(1.0), rel=0.02)
+
+
+def test_ancrage_barriere_quotidienne_observee_des_le_strike():
+    """Barrière quotidienne : les jours entre le strike et l'ancrage comptent aussi (plus bas plus bas)."""
+    produit = PhoenixAutocall(maturity=1, observation_frequency=4, protection_barrier_type="daily")
+    _, plus_bas_sans = produit.simulate(MKT, n_paths=20_000, seed=4)
+    perfs, plus_bas_decale = replace(produit, calendar_start=0.5).simulate(MKT, n_paths=20_000, seed=4)
+    assert plus_bas_decale.mean() < plus_bas_sans.mean()
+    assert np.log(perfs[:, 0]).std() == pytest.approx(MKT.vol * np.sqrt(0.75), rel=0.03)
+
+
+def test_duree_de_vie_comptee_depuis_le_strike():
+    """Durée de vie = délai strike -> ancrage + temps jusqu'au rappel ou à la maturité."""
+    decale = PhoenixAutocall(maturity=2, observation_frequency=4, calendar_start=0.5)
+    perfs, _ = decale.simulate(MKT, n_paths=20_000, seed=42)
+    fin = decale.cash_flows(perfs, MKT)["fin"]  # depuis l'ancrage
+    vie = decale.risk_stats(MKT, n_paths=20_000)["duree_de_vie_moyenne"]
+    assert vie == pytest.approx(0.5 + fin.mean())
+    assert 0.75 <= vie <= 2.5
 
 
 def test_reference_inferieure_au_cours_de_depart():
@@ -575,8 +648,6 @@ def test_lookback_grille_de_dates():
 
 
 def test_lookback_parametres_refuses():
-    with pytest.raises(ValueError, match="avant la première date"):
-        PhoenixAutocall(observation_frequency=4, lookback_period=0.25, lookback_frequency="monthly")
     with pytest.raises(ValueError, match="nombre entier"):
         PhoenixAutocall(lookback_period=0.1, lookback_frequency="monthly")
     with pytest.raises(ValueError, match="best strike.*européenne"):

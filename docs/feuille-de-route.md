@@ -178,7 +178,7 @@ Remplacer le graphique « Calendrier de rappel » par un tableau, une ligne par 
 - **L'option actuelle « airbag » est conservée**, juste en dessous, mais renommée pour éviter la confusion, par exemple « Airbag sur le capital (perte calculée depuis la barrière) ».
 - Tests : case décochée → identique à avant ; barrière finale à 60 % et fin à 70 % → 100 + n coupons ; coupon au pair plus bas avec une barrière finale abaissée.
 
-### 9d. Calendrier calé sur le best strike
+### 9d. Calendrier calé sur le best strike ✅ fait
 
 **Nouvelle règle** (remplace celle de l'étape 6, où le calendrier partait de la date de lancement) :
 

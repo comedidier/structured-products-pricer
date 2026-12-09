@@ -32,8 +32,16 @@ L'investisseur paie le nominal à la date de strike.
 
 Best strike (lookback_period > 0) : le niveau initial est le PLUS BAS entre le cours
 du jour de strike et les cours observés pendant la période de lookback (clôtures
-quotidiennes ou mensuelles). Le calendrier d'observations ne change pas (il part de la
-date de strike) ; la période de lookback doit se terminer avant la 1re observation.
+quotidiennes ou mensuelles).
+
+Calendrier (calendar_start) : les observations partent d'une date d'ancrage, et non du
+strike : ancrage + 1 période, ancrage + 2 périodes... ; maturité = ancrage + durée du
+produit. calendar_start est le délai (en années) entre le strike et l'ancrage ; par
+défaut, la fin du best strike (le strike lui-même sans best strike). L'application le
+calcule avec la règle ancrage = max(dernière date de strike, aujourd'hui + 14 jours),
+voir pricer/schedule.py. Conséquence : pendant le best strike, l'investisseur a payé le
+nominal sans toucher de coupon ; un best strike plus long peut donc AUGMENTER le coupon
+au pair, alors qu'à calendrier identique, il le fait baisser.
 
 Athena (coupon_type="athena") : pas de coupon périodique. Le coupon n'est versé
 qu'AU MOMENT DU RAPPEL, multiplié par le nombre de périodes écoulées (effet
@@ -94,6 +102,9 @@ class Autocall:
     # Best strike : durée de la période de lookback (en années, ex. 0.25 = 3 mois) et fréquence
     lookback_period: float = 0.0
     lookback_frequency: str = "daily"  # "daily" (clôtures quotidiennes) ou "monthly"
+    # Délai (en années) entre la date de strike et l'ancrage du calendrier d'observations.
+    # None = fin du best strike (lookback_period), c'est-à-dire le strike sans best strike.
+    calendar_start: float | None = None
 
     def __post_init__(self):
         n = self.maturity * self.observation_frequency
@@ -120,9 +131,9 @@ class Autocall:
         if self.lookback_period < 0 or abs(n_lookback - round(n_lookback)) > 1e-9:
             raise ValueError("la période de lookback doit contenir un nombre entier d'observations "
                              "(ex. 0.25 an = 63 jours ou 3 mois)")
-        if self.lookback_period > 0 and self.lookback_period >= 1 / self.observation_frequency - 1e-9:
-            raise ValueError("la période de lookback doit se terminer avant la première date "
-                                 "d'observation (ex. 2 mois de lookback pour des observations trimestrielles)")
+        if self.calendar_start is not None and self.calendar_start < self.lookback_period - 1e-9:
+            raise ValueError("le calendrier d'observations ne peut pas commencer avant la fin du best strike "
+                             "(calendar_start < lookback_period)")
         if self.lookback_period > 0 and self.protection_barrier_type == "daily":
             raise ValueError("le best strike n'est possible qu'avec une barrière de protection européenne "
                              "(observée à maturité)")
@@ -133,13 +144,20 @@ class Autocall:
         """Temps (en années, depuis aujourd'hui) de la date de strike, où commence le calendrier."""
         return self.strike_delay
 
+    def anchor_offset(self):
+        """Délai (en années) entre la date de strike et l'ancrage du calendrier d'observations."""
+        return self.lookback_period if self.calendar_start is None else self.calendar_start
+
     def lookback_times(self):
         """Dates d'observation du best strike, depuis la date de strike (vide sans lookback)."""
         n = round(self.lookback_period * LOOKBACK_PAR_AN[self.lookback_frequency])
         return np.arange(1, n + 1) / LOOKBACK_PAR_AN[self.lookback_frequency]
 
     def observation_dates(self):
-        """Dates d'observation en années (ex : 0.25, 0.5, ..., 5.0)."""
+        """
+        Dates d'observation en années, depuis l'ancrage du calendrier (ex : 0.25, 0.5, ..., 5.0).
+        Depuis le strike, ajouter anchor_offset() ; depuis aujourd'hui, ajouter aussi strike_delay.
+        """
         n = round(self.maturity * self.observation_frequency)
         return np.arange(1, n + 1) / self.observation_frequency
 
@@ -214,7 +232,7 @@ class Autocall:
 
         for i, t in enumerate(dates):
             perf = perfs[:, i]
-            df = np.exp(-funding_rate * (self.start_offset() + t))  # actualisé depuis aujourd'hui
+            df = np.exp(-funding_rate * (self.start_offset() + self.anchor_offset() + t))  # depuis aujourd'hui
             derniere_date = i == len(dates) - 1
             nb_periodes = i + 1  # périodes écoulées depuis le départ
 
@@ -251,6 +269,10 @@ class Autocall:
     # ------------------------------------------------------------------
     def simulate_perfs(self, market: Market, n_paths=200_000, seed=None):
         """Simule les performances S_t / S0 aux seules dates d'observation."""
+        if self.anchor_offset() > 0:  # calendrier décalé : grille ancrage + 1 période, + 2 périodes...
+            grille = self.anchor_offset() + self.observation_dates()
+            return simulate_gbm_on_grid(1.0, market.rate, market.div_yield, market.vol,
+                                        grille, n_paths, seed)[:, 1:]
         n_obs = len(self.observation_dates())
         paths = simulate_gbm(1.0, market.rate, market.div_yield, market.vol,
                              self.maturity, n_obs, n_paths, seed=seed)
@@ -297,7 +319,7 @@ class Autocall:
         if self.lookback_period > 0:
             # Grille irrégulière : dates du lookback, puis dates d'observation
             t_lookback = self.lookback_times()
-            grille = np.concatenate([t_lookback, self.observation_dates()])
+            grille = np.concatenate([t_lookback, self.anchor_offset() + self.observation_dates()])
             chemins = simulate_gbm_on_grid(1.0, market.rate, market.div_yield, market.vol,
                                            grille, n_paths, seed)[:, 1:]
             return chemins[:, len(t_lookback):], chemins[:, :len(t_lookback)], None
@@ -307,6 +329,7 @@ class Autocall:
         rng = np.random.default_rng(seed)
         n_obs = len(self.observation_dates())
         jours_par_obs = round(252 / self.observation_frequency)
+        jours_ancrage = round(self.anchor_offset() * 252)  # jours entre le strike et l'ancrage
         dt = 1 / 252
         derive = (market.rate - market.div_yield - 0.5 * market.vol**2) * dt
         choc = market.vol * np.sqrt(dt)
@@ -318,9 +341,11 @@ class Autocall:
             log_perf = np.zeros(fin - debut)  # log(S / S0), au départ 0
             plus_bas = np.ones(fin - debut)
             for i in range(n_obs):
-                # Les jours de la période : chemin = log-perf de départ + rendements cumulés
+                # Les jours de la période : chemin = log-perf de départ + rendements cumulés.
+                # 1re période : on ajoute les jours entre le strike et l'ancrage (barrière observée dès le strike).
+                n_jours = jours_par_obs + (jours_ancrage if i == 0 else 0)
                 chemin = log_perf[:, None] + np.cumsum(
-                    derive + choc * rng.standard_normal((fin - debut, jours_par_obs)), axis=1)
+                    derive + choc * rng.standard_normal((fin - debut, n_jours)), axis=1)
                 plus_bas = np.minimum(plus_bas, np.exp(chemin.min(axis=1)))
                 log_perf = chemin[:, -1]
                 perfs[debut:fin, i] = np.exp(log_perf)
@@ -403,7 +428,7 @@ class Autocall:
         return {
             "proba_rappel_par_date": {t: np.mean(rappele & np.isclose(fin, t)) for t in dates[:-1]},
             "proba_rappel_total": rappele.mean(),
-            "duree_de_vie_moyenne": fin.mean(),
+            "duree_de_vie_moyenne": self.anchor_offset() + fin.mean(),  # depuis le strike
             "proba_perte_en_capital": en_perte.mean(),
             "remboursement_moyen_si_perte": final[en_perte].mean() if en_perte.any() else np.nan,
         }

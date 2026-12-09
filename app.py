@@ -23,7 +23,7 @@ from pricer import Market, CapitalProtectedNote, BarrierReverseConvertible
 from pricer import market_data
 from pricer.black_scholes import bs_greeks
 from pricer.products.autocall import Autocall, step_down_barriers
-from pricer.schedule import calendrier_autocall, en_csv, en_excel
+from pricer.schedule import calendrier_autocall, date_ancrage, delai_ancrage, en_csv, en_excel
 
 N_PATHS = 50_000  # trajectoires Monte Carlo (compromis précision / vitesse)
 SPREAD_DEFAUT_BP = 50
@@ -599,12 +599,16 @@ if produit == "Autocall":
         date_strike = st.date_input(
             "Date de strike", value=date.today(), min_value=date.today(), format="DD/MM/YYYY", key="ac_strike",
             help="Date où le niveau initial est fixé. Dans le futur (« forward start »), le produit se price dès "
-                 "aujourd'hui car tout est exprimé en % de ce niveau ; le calendrier d'observations part de cette date.")
+                 "aujourd'hui car tout est exprimé en % de ce niveau. Le calendrier d'observations part de "
+                 "max(dernière date de strike, aujourd'hui + 14 jours) : la dernière date de strike est la fin "
+                 "du best strike, ou la date de strike sans best strike.")
         c6, c7 = st.columns(2)
         best_strike = c6.selectbox(
             "Best strike", ["Aucun", "1 mois", "2 mois", "3 mois", "6 mois"], key="ac_best_strike",
             help="Niveau initial = plus bas des cours pendant cette période après le strike (lookback). "
-                 "Plus favorable à l'investisseur : le coupon baisse. La période doit finir avant la 1re observation.")
+                 "Les observations commencent après la fin du best strike. Deux effets opposés : le niveau "
+                 "initial plus bas fait baisser le coupon, mais l'investisseur immobilise son capital sans "
+                 "coupon pendant le best strike, ce qui peut le faire monter.")
         frequence_lookback = c7.selectbox("Cours du best strike", ["Quotidiens", "Mensuels"], key="ac_lookback_freq")
         price = st.form_submit_button("Price", type="primary", use_container_width=True)
 
@@ -632,6 +636,8 @@ if produit == "Autocall":
                           lookback_frequency="daily" if frequence_lookback == "Quotidiens" else "monthly",
                           **({"final_coupon_barrier": barriere_finale} if athena
                              else {"coupon_barrier": barriere_coupon}))
+            # Calendrier ancré sur max(dernière date de strike, aujourd'hui + 14 jours) : voir pricer/schedule.py
+            ac = replace(ac, calendar_start=delai_ancrage(ac, date_strike))
         except ValueError as erreur:
             # Combinaison refusée par le produit (airbag + barrière quotidienne, lookback trop long...)
             combinaison_refusee, price = True, False
@@ -640,14 +646,15 @@ if produit == "Autocall":
                 st.error(f"Paramètres incompatibles : {message[0].upper() + message[1:]}.")
 
     if price:
-        # Taux lu sur la courbe à l'échéance réelle : délai avant le strike + maturité
-        marche, source_taux = construire_marche(saisie, delai_strike + maturite)
+        # Taux lu sur la courbe à l'échéance réelle : délai avant le strike + délai avant l'ancrage + maturité
+        marche, source_taux = construire_marche(saisie, delai_strike + ac.anchor_offset() + maturite)
         options_strike = (
             ([f"strike le {date_strike:%d/%m/%Y}"] if delai_strike > 0 else [])
-            + ([f"best strike {mois_lookback} mois ({frequence_lookback.lower()})"] if mois_lookback else []))
+            + ([f"best strike {mois_lookback} mois ({frequence_lookback.lower()})"] if mois_lookback else [])
+            + [f"calendrier à partir du {date_ancrage(ac, date_strike):%d/%m/%Y}"])
         niveaux = ac.autocall_levels()
         dates_rappel = dates[:-1][np.isfinite(niveaux[:-1])]  # dates où le rappel est possible
-        premier_rappel = (f"{nombre(dates_rappel[0], 2)} an" if len(dates_rappel) else "jamais")
+        premier_rappel = (f"{nombre(ac.anchor_offset() + dates_rappel[0], 2)} an" if len(dates_rappel) else "jamais")
         ac.coupon = ac.fair_coupon(marche, saisie["marge"], n_paths=N_PATHS)
         greeks = ac.greeks(marche, n_paths=N_PATHS)
         stats = ac.risk_stats(marche, n_paths=N_PATHS)
@@ -684,7 +691,8 @@ if produit == "Autocall":
             "stats": [
                 ("Perte en capital", pct(stats["proba_perte_en_capital"], 1), "Probabilité risque-neutre."),
                 ("Remboursement si perte", nombre(stats["remboursement_moyen_si_perte"]), "Moyenne, à maturité."),
-                ("Premier rappel possible", premier_rappel, "Première date d'observation où le rappel est possible."),
+                ("Premier rappel possible", premier_rappel,
+                 "Première date d'observation où le rappel est possible, comptée depuis la date de strike."),
             ],
             "graphique": payoff_chart(
                 perfs, [(remboursement + dernier_coupon,

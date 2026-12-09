@@ -236,13 +236,13 @@ def test_affichage_si_seulement_la_cloture(app):
 
 
 def test_autocall_non_rappel_et_step_down(app):
-    """Non-rappel d'un an et step-down : premier rappel à 1,25 an, pas d'erreur, coupon cohérent."""
+    """Non-rappel d'un an et step-down : premier rappel à 1,25 an de l'ancrage (strike + 14 jours)."""
     cliquer_price(app, "form_ac")
     coupon_simple = en_nombre(metrique(app, "Coupon au pair"))
     app.number_input(key="ac_non_rappel").set_value(4)
     app.number_input(key="ac_step_down").set_value(2.0)
     cliquer_price(app, "form_ac")
-    assert metrique(app, "Premier rappel possible") == "1,25 an"
+    assert metrique(app, "Premier rappel possible") == "1,29 an"  # 14/365 + 1,25 = 1,288 an depuis le strike
     assert 0 < en_nombre(metrique(app, "Coupon au pair")) != coupon_simple
 
 
@@ -307,17 +307,34 @@ def test_autocall_strike_futur(app):
 
 
 def test_autocall_best_strike(app):
-    """Best strike 2 mois : coupon au pair plus bas ; 6 mois avec des observations trimestrielles : refusé."""
-    cliquer_price(app, "form_ac")
-    coupon_sans = en_nombre(metrique(app, "Coupon au pair"))
-    app.selectbox(key="ac_best_strike").set_value("2 mois")
-    cliquer_price(app, "form_ac")
-    assert any("best strike 2 mois" in c.value for c in app.caption)
-    assert en_nombre(metrique(app, "Coupon au pair")) < coupon_sans
+    """
+    Étape 9d : le calendrier part de la fin du best strike. 6 mois avec des observations trimestrielles,
+    refusé à l'étape 6, est maintenant accepté : la 1re observation tombe 3 mois après le dernier fixing.
+    """
+    from datetime import date
+    from pricer.schedule import ajouter_mois, jour_ouvre_suivant
+    app.radio(key="produit").set_value("Autocall").run()
     app.selectbox(key="ac_best_strike").set_value("6 mois")
+    app.selectbox(key="ac_lookback_freq").set_value("Mensuels")
     cliquer_price(app, "form_ac")
-    assert any("avant la première date" in e.value for e in app.error)
-    assert not app.metric
+    assert not app.error
+    ancrage = jour_ouvre_suivant(ajouter_mois(date.today(), 6))  # dernier fixing mensuel
+    assert any("best strike 6 mois" in c.value and f"calendrier à partir du {ancrage:%d/%m/%Y}" in c.value
+               for c in app.caption)
+    calendrier = next(d.value for d in app.dataframe if "Événement" in d.value.columns)
+    evenements = calendrier["Événement"].tolist()
+    assert evenements[1:7] == ["Fixing best strike"] * 6
+    assert evenements[7] == "Observation coupon + rappel"
+    assert calendrier["Date"].iloc[7] == f"{jour_ouvre_suivant(ajouter_mois(ancrage, 3)):%d/%m/%Y}"
+    assert 0 < en_nombre(metrique(app, "Coupon au pair")) < 0.5
+
+
+def test_autocall_calendrier_a_j_plus_14(app):
+    """Strike aujourd'hui, sans best strike : le calendrier commence à J+14."""
+    from datetime import date, timedelta
+    cliquer_price(app, "form_ac")
+    ancrage = date.today() + timedelta(days=14)
+    assert any(f"calendrier à partir du {ancrage:%d/%m/%Y}" in c.value for c in app.caption)
 
 
 
