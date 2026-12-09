@@ -553,6 +553,25 @@ if produit == "Autocall":
     athena = type_ac == "Athena"
     col_form, col_resultat = st.columns([2, 3])
 
+    with col_form:
+        # Options HORS du formulaire, comme le type : le champ « Barrière finale » doit apparaître
+        # dès qu'on coche la case, sans attendre un clic sur Price.
+        oxygene = athena and st.checkbox(
+            "Effet airbag / oxygène (barrière finale abaissée)", value=False, key="ac_oxygene",
+            help="À maturité, l'Athena rembourse le capital ET tous les coupons accumulés si le sous-jacent "
+                 "est au-dessus d'une barrière finale plus basse que la barrière de rappel (ex. rappel à 100 % "
+                 "pendant la vie du produit, mais 70 % à maturité). Sans cette option, la barrière finale est "
+                 "la dernière barrière de rappel.")
+        barriere_finale = st.slider(
+            "Barrière finale (%)", 40, 100, 70, 5, key="ac_barriere_finale",
+            help="Niveau à maturité au-dessus duquel tous les coupons accumulés sont versés.") / 100 \
+            if oxygene else None
+        airbag = st.checkbox(
+            "Airbag sur le capital (perte calculée depuis la barrière)", value=False, key="ac_airbag",
+            help="Sous la barrière de protection, la perte se calcule depuis la barrière et non depuis 100 : "
+                 "fin à 45 % avec une barrière à 60 % -> remboursement de 100 × 45/60 = 75 au lieu de 45. "
+                 "Plus de saut à la barrière, mais un coupon plus bas.")
+
     with col_form, st.form("form_ac"):
         saisie = saisie_marche("ac")
         st.markdown("**Produit**")
@@ -568,12 +587,7 @@ if produit == "Autocall":
         step_down = c4.number_input(
             "Step-down (pts/an)", 0.0, 10.0, 0.0, 0.5, key="ac_step_down",
             help="La barrière de rappel baisse de X points chaque année : ex. 100 %, 98 %, 96 %... pour 2 points.")
-        if athena:
-            barriere_coupon = st.slider(
-                "Barrière de coupon finale (%)", 40, 120, 100, 5, key="ac_coupon_final",
-                help="À maturité, si le produit n'a jamais été rappelé : tous les coupons accumulés sont "
-                     "versés si le sous-jacent est au-dessus de cette barrière. Souvent égale au rappel.") / 100
-        else:
+        if not athena:  # Athena : pas de barrière de coupon périodique (barrière finale réglée au-dessus)
             barriere_coupon = st.slider("Barrière de coupon (%)", 40, 100, 70, 5, key="ac_coupon") / 100
         protection = st.slider("Barrière de protection (%)", 30, 100, 60, 5, key="ac_prot") / 100
         type_protection = st.radio(
@@ -592,11 +606,6 @@ if produit == "Autocall":
             help="Niveau initial = plus bas des cours pendant cette période après le strike (lookback). "
                  "Plus favorable à l'investisseur : le coupon baisse. La période doit finir avant la 1re observation.")
         frequence_lookback = c7.selectbox("Cours du best strike", ["Quotidiens", "Mensuels"], key="ac_lookback_freq")
-        airbag = st.checkbox(
-            "Effet airbag", value=False, key="ac_airbag",
-            help="Sous la barrière de protection, la perte se calcule depuis la barrière et non depuis 100 : "
-                 "fin à 45 % avec une barrière à 60 % -> remboursement de 100 × 45/60 = 75 au lieu de 45. "
-                 "Plus de saut à la barrière, mais un coupon plus bas.")
         price = st.form_submit_button("Price", type="primary", use_container_width=True)
 
     quotidienne = price and type_protection == "Quotidienne"
@@ -607,14 +616,21 @@ if produit == "Autocall":
         barriere_rappel = rappel if step_down == 0 else step_down_barriers(dates, rappel, step_down / 100)
         delai_strike = (date_strike - date.today()).days / 365  # en années
         mois_lookback = 0 if best_strike == "Aucun" else int(best_strike.split()[0])
+        if athena:
+            # Barrière finale : abaissée (case cochée) ou, par défaut, la dernière barrière de rappel
+            derniere_barriere_rappel = float(np.atleast_1d(barriere_rappel)[-1])
+            barriere_coupon = barriere_finale if oxygene else derniere_barriere_rappel
         try:
+            if oxygene and barriere_finale > derniere_barriere_rappel:
+                raise ValueError(f"la barrière finale ({pct(barriere_finale, 0)}) doit être plus basse que la "
+                                 f"dernière barrière de rappel ({pct(derniere_barriere_rappel, 0)})")
             ac = Autocall(maturity=maturite, observation_frequency=frequence_par_an,
                           autocall_barrier=barriere_rappel, protection_barrier=protection,
                           no_call_periods=int(non_rappel), coupon_type=type_ac.lower(), memory=memoire,
                           airbag=airbag, protection_barrier_type="daily" if quotidienne else "european",
                           strike_delay=delai_strike, lookback_period=mois_lookback / 12,
                           lookback_frequency="daily" if frequence_lookback == "Quotidiens" else "monthly",
-                          **({"final_coupon_barrier": barriere_coupon} if athena
+                          **({"final_coupon_barrier": barriere_finale} if athena
                              else {"coupon_barrier": barriere_coupon}))
         except ValueError as erreur:
             # Combinaison refusée par le produit (airbag + barrière quotidienne, lookback trop long...)
@@ -652,6 +668,7 @@ if produit == "Autocall":
         st.session_state[f"res_ac_{type_ac}"] = entete_resultat(
             marche, source_taux, saisie["marge"],
             f"Autocall {type_ac} · protection {'quotidienne' if quotidienne else 'à maturité'} · "
+            + (f"barrière finale abaissée à {pct(barriere_finale, 0)} · " if oxygene else "")
             + "".join(f"{o} · " for o in options_strike) + "Monte Carlo "
             f"({nombre(N_PATHS, 0)} trajectoires{', 252 pas par an' if quotidienne else ''})") | {
             "prix": [

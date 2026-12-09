@@ -168,7 +168,7 @@ Remplacer le graphique « Calendrier de rappel » par un tableau, une ligne par 
 - Bouton pour télécharger le tableau en CSV ou Excel.
 - Test : nombre de lignes, ordre des dates, barrière de rappel vide sur les dates de non-rappel, niveaux du step-down.
 
-### 9c. Effet airbag / oxygène sur l'Athena (barrière de rappel finale abaissée)
+### 9c. Effet airbag / oxygène sur l'Athena (barrière de rappel finale abaissée) ✅ fait
 
 **Définition retenue** (le terme varie selon les émetteurs) : à maturité, l'Athena rembourse le capital **et tous les coupons** si le sous-jacent est au-dessus d'une barrière finale plus basse que la barrière de rappel (ex. rappel à 100 % pendant la vie du produit, mais 80 % ou 60 % à maturité). Uniquement pour l'Athena : sur un Phoenix, la barrière de coupon est déjà distincte de la barrière de rappel et l'effet mémoire rattrape déjà les coupons à maturité.
 

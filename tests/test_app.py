@@ -253,7 +253,8 @@ def test_autocall_athena(app):
     coupon_phoenix = en_nombre(metrique(app, "Coupon au pair"))
     app.radio(key="ac_type").set_value("Athena").run()
     assert not app.exception
-    assert app.slider(key="ac_coupon_final").value == 100
+    assert not app.checkbox(key="ac_oxygene").value  # barrière finale = dernière barrière de rappel
+    assert not [s for s in app.slider if s.key in ("ac_barriere_finale", "ac_coupon")]
     assert not [c for c in app.checkbox if c.key == "ac_mem"]  # pas d'effet mémoire à régler
     assert not app.metric  # pas encore pricé : le résultat Phoenix n'est pas affiché
     cliquer_price(app, "form_ac")
@@ -266,7 +267,7 @@ def test_autocall_athena(app):
 
 
 def test_autocall_airbag(app):
-    """L'airbag se coche dans le formulaire et fait baisser le coupon au pair."""
+    """L'airbag sur le capital (renommé à l'étape 9c) fait baisser le coupon au pair."""
     cliquer_price(app, "form_ac")
     coupon_sans = en_nombre(metrique(app, "Coupon au pair"))
     app.checkbox(key="ac_airbag").check()
@@ -432,3 +433,49 @@ def test_donnees_de_marche_sous_le_resultat(app):
     cliquer_price(app, "form_cpn")
     titres = [s.value for s in app.subheader]
     assert titres.index("Données de marché") > titres.index("Résultat — Accor (AC.PA)")
+
+
+
+# --- Étape 9c : effet airbag / oxygène sur l'Athena --------------------------------------
+
+def test_oxygene_seulement_pour_l_athena(app):
+    app.radio(key="produit").set_value("Autocall").run()
+    assert not [c for c in app.checkbox if c.key == "ac_oxygene"]  # Phoenix : pas d'option
+    assert app.checkbox(key="ac_airbag").label.startswith("Airbag sur le capital")
+
+
+def test_barriere_finale_apparait_des_que_la_case_est_cochee(app):
+    """Case hors du formulaire : le champ apparaît sans clic sur Price, juste sous la case."""
+    app.radio(key="produit").set_value("Autocall").run()
+    app.radio(key="ac_type").set_value("Athena").run()
+    app.checkbox(key="ac_oxygene").check().run()
+    assert app.slider(key="ac_barriere_finale").value == 70
+    cases = [e.key for e in app.main if e.type in ("checkbox", "slider")]
+    position = cases.index("ac_oxygene")
+    assert cases[position + 1:position + 3] == ["ac_barriere_finale", "ac_airbag"]
+    assert not app.metric  # rien n'a été pricé
+
+
+def test_oxygene_fait_baisser_le_coupon_dans_l_app(app):
+    app.radio(key="produit").set_value("Autocall").run()
+    app.radio(key="ac_type").set_value("Athena").run()
+    cliquer_price(app, "form_ac")
+    coupon_sans = en_nombre(metrique(app, "Coupon au pair"))
+    app.checkbox(key="ac_oxygene").check().run()
+    app.slider(key="ac_barriere_finale").set_value(60)
+    cliquer_price(app, "form_ac")
+    assert any("barrière finale abaissée à 60 %" in c.value for c in app.caption)
+    assert en_nombre(metrique(app, "Coupon au pair")) < coupon_sans
+    calendrier = next(d.value for d in app.dataframe if "Événement" in d.value.columns)
+    assert calendrier["Barrière de coupon"].iloc[-1] == "60,00 %"  # barrière finale dans le calendrier
+
+
+def test_barriere_finale_au_dessus_du_rappel_refusee(app):
+    app.radio(key="produit").set_value("Autocall").run()
+    app.radio(key="ac_type").set_value("Athena").run()
+    app.checkbox(key="ac_oxygene").check().run()
+    app.slider(key="ac_barriere_finale").set_value(90)
+    app.slider(key="ac_rappel").set_value(80)
+    cliquer_price(app, "form_ac")
+    assert any("barrière finale" in e.value and "plus basse" in e.value for e in app.error)
+    assert not app.metric

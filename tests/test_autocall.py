@@ -274,6 +274,33 @@ def test_athena_sous_la_protection():
     assert pv(ATHENA, 0.9, 0.8, 0.7, 0.50) == pytest.approx(50)
 
 
+# --- Étape 9c : effet airbag / oxygène (barrière finale abaissée) -----------------------
+
+def test_oxygene_desactive_identique_a_avant():
+    """Sans barrière finale (None) : barrière finale = dernière barrière de rappel, flux identiques."""
+    perfs = Autocall(maturity=1, observation_frequency=4).simulate_perfs(MKT, n_paths=5_000, seed=1)
+    for rappel in (1.0, [1.0, 0.98, 0.96, 0.94]):  # barrière fixe, puis step-down
+        sans = replace(ATHENA, autocall_barrier=rappel)
+        explicite = replace(sans, final_coupon_barrier=float(np.atleast_1d(rappel)[-1]))
+        np.testing.assert_allclose(sans.cash_flows(perfs, MKT)["pv"], explicite.cash_flows(perfs, MKT)["pv"])
+
+
+def test_oxygene_barriere_finale_60_fin_a_70():
+    """Barrière finale à 60 %, jamais rappelé, fin à 70 % : 100 + les 4 coupons accumulés."""
+    produit = replace(ATHENA, final_coupon_barrier=0.60)
+    assert pv(produit, 0.9, 0.8, 0.7, 0.70) == pytest.approx(100 + 4 * 2)
+    assert pv(ATHENA, 0.9, 0.8, 0.7, 0.70) == pytest.approx(100)  # sans oxygène : pas de coupon
+
+
+def test_oxygene_fait_baisser_le_coupon_au_pair():
+    """L'investisseur touche plus souvent les coupons à maturité : la banque paie un coupon plus bas."""
+    athena = Autocall(maturity=5, observation_frequency=4, coupon_type="athena", protection_barrier=0.60)
+    coupon_sans = athena.fair_coupon(MKT, n_paths=30_000)
+    coupon_70 = replace(athena, final_coupon_barrier=0.70).fair_coupon(MKT, n_paths=30_000)
+    coupon_60 = replace(athena, final_coupon_barrier=0.60).fair_coupon(MKT, n_paths=30_000)
+    assert coupon_60 < coupon_70 < coupon_sans
+
+
 def test_athena_egal_phoenix_memoire_sur_memes_trajectoires():
     """
     Point clé : sans non-rappel, un Athena est EXACTEMENT un Phoenix à mémoire dont la

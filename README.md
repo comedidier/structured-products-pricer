@@ -21,6 +21,7 @@ Pricer de produits structurés en Python : formules fermées de Black-Scholes et
 - [x] Calendrier de l'autocall en tableau (dates, événements, barrières, coupons), téléchargeable en CSV et en Excel
 - [x] Autocall Athena (coupons « boule de neige » versés au rappel)
 - [x] Effet airbag sur l'autocall (perte calculée depuis la barrière de protection)
+- [x] Effet airbag / oxygène sur l'Athena (barrière finale abaissée à maturité)
 - [x] Barrière de protection de l'autocall observée à maturité ou chaque jour
 - [x] Autocall : date de strike dans le futur et best strike (lookback)
 - [x] Devises : courbe de taux par devise (EUR, USD) et produits quanto
@@ -126,7 +127,15 @@ Même classe que le Phoenix : `Autocall(coupon_type="athena")` (`PhoenixAutocall
 
 Exemple sur Accor (5 ans, trimestriel, rappel 100 %, protection 60 %, marge 1 %) : coupon au pair de 18,9 % par an pour l'Athena, contre 10,9 % pour un Phoenix avec barrière de coupon à 70 %. Le coupon de l'Athena est plus élevé parce qu'il n'est versé que si le sous-jacent remonte au-dessus de 100 %.
 
-## Effet airbag
+### Effet airbag / oxygène (barrière finale abaissée)
+
+Option de l'Athena (`final_coupon_barrier`) : à maturité, le capital **et tous les coupons accumulés** sont versés si le sous-jacent est au-dessus d'une barrière finale plus basse que la barrière de rappel (ex. rappel à 100 % pendant la vie du produit, 70 % à maturité). Sans l'option, la barrière finale est la dernière barrière de rappel. Le terme varie selon les émetteurs. Rien de tel pour le Phoenix : sa barrière de coupon est déjà distincte du rappel et l'effet mémoire rattrape les coupons à maturité.
+
+Dans l'application, la case « Effet airbag / oxygène » est hors du formulaire : le champ « Barrière finale » apparaît dès qu'elle est cochée. Une barrière finale au-dessus de la dernière barrière de rappel est refusée.
+
+Exemple sur Accor (Athena 5 ans, trimestriel, rappel 100 %, protection 60 %, marge 1 %) : coupon au pair de 18,8 % sans l'option, 15,6 % avec une barrière finale à 70 %. Les coupons sont plus souvent versés à maturité, donc la banque peut en offrir moins.
+
+## Effet airbag sur le capital
 
 Option des deux autocalls (`airbag=True`) : sous la barrière de protection, la perte se calcule **depuis la barrière** et non depuis 100. Avec une barrière à 60 % et une fin à 45 %, l'investisseur récupère 100 × 45 / 60 = 75 au lieu de 45. Le remboursement devient continu, sans saut à la barrière : plus confortable pour l'investisseur, plus facile à couvrir pour la banque, mais payé par un coupon plus bas.
 
