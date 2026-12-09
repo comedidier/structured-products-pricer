@@ -153,7 +153,7 @@ Cinq changements indépendants. Faire un commit par point, avec `pytest` vert à
 - **Le sous-jacent fait partie des données de marché** : nom, ticker, place de cotation et devise en tête de l'encadré.
 - **L'encadré « Données de marché » passe sous le formulaire et le résultat**, au lieu d'être au-dessus.
 
-### 9b. Calendrier sous forme de tableau (type Excel)
+### 9b. Calendrier sous forme de tableau (type Excel) ✅ fait
 
 Remplacer le graphique « Calendrier de rappel » par un tableau, une ligne par événement :
 

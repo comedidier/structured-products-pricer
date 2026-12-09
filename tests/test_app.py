@@ -121,6 +121,21 @@ def test_autocall(app):
     assert np.isfinite(float(metrique(app, "Delta").replace(",", ".")))
 
 
+def test_calendrier_de_l_autocall_en_tableau(app):
+    """Étape 9b : le calendrier est un tableau (plus un graphique), téléchargeable en CSV et en Excel."""
+    app.radio(key="produit").set_value("Autocall").run()
+    app.number_input(key="ac_non_rappel").set_value(4)
+    cliquer_price(app, "form_ac")
+    calendrier = next(d.value for d in app.dataframe if "Événement" in d.value.columns)
+    assert len(calendrier) == 1 + 20  # strike + 5 ans d'observations trimestrielles
+    assert calendrier["Événement"].tolist()[1:5] == ["Observation coupon"] * 4
+    assert calendrier["Barrière de rappel"].iloc[1:5].tolist() == [""] * 4  # case vide, pas « None »
+    assert calendrier["Barrière de rappel"].iloc[5] == "100,00 %"
+    assert calendrier["Barrière de protection"].iloc[-1] == "60,00 %"
+    assert app.get("download_button")[0].proto.label == "Télécharger en CSV"
+    assert app.get("download_button")[1].proto.label == "Télécharger en Excel"
+
+
 def test_app_fonctionne_sans_internet(monkeypatch):
     """Si Yahoo et la BCE ne répondent pas : valeurs de secours, et l'app ne plante pas."""
     def erreur(*args, **kwargs):

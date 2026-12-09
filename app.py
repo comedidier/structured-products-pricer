@@ -23,6 +23,7 @@ from pricer import Market, CapitalProtectedNote, BarrierReverseConvertible
 from pricer import market_data
 from pricer.black_scholes import bs_greeks
 from pricer.products.autocall import Autocall, step_down_barriers
+from pricer.schedule import calendrier_autocall, en_csv, en_excel
 
 N_PATHS = 50_000  # trajectoires Monte Carlo (compromis précision / vitesse)
 SPREAD_DEFAUT_BP = 50
@@ -80,27 +81,6 @@ def payoff_chart(perfs, courbes, barrieres, titre):
     ax.set_ylabel("Remboursement (nominal 100)")
     ax.set_title(titre)
     ax.legend(fontsize=8, loc="lower right")
-    ax.grid(alpha=0.3)
-    fig.tight_layout()
-    return fig
-
-
-def calendrier_rappel_chart(dates, niveaux, barriere_coupon, protection, label_coupon="Barrière de coupon"):
-    """Barrière de rappel à chaque date d'observation (zone grisée = période de non-rappel)."""
-    fig, ax = plt.subplots(figsize=(7, 2.8))
-    rappel_possible = np.isfinite(niveaux)
-    rappel_possible[-1] = False  # pas de rappel à maturité
-    if (~rappel_possible[:-1]).any():
-        fin_non_rappel = dates[np.argmax(rappel_possible)] if rappel_possible.any() else dates[-1]
-        ax.axvspan(0, fin_non_rappel - 0.5 / len(dates), color="grey", alpha=0.15, label="Non-rappel")
-    ax.plot(dates[rappel_possible], 100 * niveaux[rappel_possible], "o-", label="Barrière de rappel")
-    ax.axhline(100 * barriere_coupon, color="tab:green", linestyle="--", linewidth=1, label=label_coupon)
-    ax.axhline(100 * protection, color="tab:red", linestyle=":", linewidth=1, label="Protection (à maturité)")
-    ax.set_xlim(0, dates[-1] + 0.1)
-    ax.set_xlabel("Date d'observation (années)")
-    ax.set_ylabel("% du niveau initial")
-    ax.set_title("Calendrier de rappel")
-    ax.legend(fontsize=7, loc="lower left")
     ax.grid(alpha=0.3)
     fig.tight_layout()
     return fig
@@ -417,8 +397,29 @@ def afficher_resultat(cle):
         if resultat["stats"]:
             ligne_de_metriques(resultat["stats"])
         st.pyplot(resultat["graphique"])
-        if resultat.get("graphique2") is not None:
-            st.pyplot(resultat["graphique2"])
+        if resultat.get("calendrier") is not None:
+            afficher_calendrier(resultat["calendrier"], cle)
+
+
+def afficher_calendrier(tableau, cle):
+    """Calendrier de l'autocall : tableau (une ligne par événement) et boutons de téléchargement."""
+    st.markdown("**Calendrier**")
+    # Copie mise en forme pour l'écran (« 100,00 % », cases vides) ; les fichiers gardent de vrais nombres
+    affichage = tableau.copy()
+    affichage["Date"] = [d.strftime("%d/%m/%Y") for d in tableau["Date"]]
+    for colonne in [c for c in tableau.columns if c.endswith("(%)")]:
+        affichage[colonne] = ["" if np.isnan(x) else f"{nombre(x)} %" for x in tableau[colonne]]
+    affichage = affichage.fillna("").rename(columns=lambda c: c.removesuffix(" (%)"))
+    st.dataframe(affichage, hide_index=True, use_container_width=True)
+    st.caption("Dates décalées au lundi si elles tombent un week-end (jours fériés non pris en compte). "
+               "Coupon versé : en % du nominal ; Phoenix, coupon d'une période hors effet mémoire ; "
+               "Athena, coupons accumulés versés en cas de rappel à cette date.")
+    c1, c2 = st.columns(2)
+    c1.download_button("Télécharger en CSV", en_csv(tableau), file_name="calendrier_autocall.csv",
+                       mime="text/csv", key=f"{cle}_csv", use_container_width=True)
+    c2.download_button("Télécharger en Excel", en_excel(tableau), file_name="calendrier_autocall.xlsx",
+                       mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                       key=f"{cle}_xlsx", use_container_width=True)
 
 
 def entete_resultat(marche, source_taux, marge, methode):
@@ -678,9 +679,7 @@ if produit == "Autocall":
                 [(protection, "protection"), (barriere_coupon, "coupon final" if athena else "coupon")],
                 "À maturité, si le produit n'a pas été rappelé"
                 + ("" if athena else " (hors coupons mémorisés)")),
-            "graphique2": calendrier_rappel_chart(
-                dates, niveaux, barriere_coupon, protection,
-                "Barrière de coupon finale" if athena else "Barrière de coupon"),
+            "calendrier": calendrier_autocall(ac, date_strike),
         }
 
     if not combinaison_refusee:  # pas d'ancien résultat sous le message d'erreur

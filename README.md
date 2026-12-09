@@ -17,7 +17,8 @@ Pricer de produits structurés en Python : formules fermées de Black-Scholes et
 - [x] Données de marché automatiques (Yahoo Finance, courbes des taux BCE et du Trésor américain)
 - [x] Recherche de n'importe quelle action par nom ou ticker, avec sa devise de cotation
 - [x] Spot au dernier cours disponible (différé), avec son horodatage
-- [x] Autocall : période de non-rappel et barrière de rappel dégressive (step-down), avec calendrier de rappel
+- [x] Autocall : période de non-rappel et barrière de rappel dégressive (step-down)
+- [x] Calendrier de l'autocall en tableau (dates, événements, barrières, coupons), téléchargeable en CSV et en Excel
 - [x] Autocall Athena (coupons « boule de neige » versés au rappel)
 - [x] Effet airbag sur l'autocall (perte calculée depuis la barrière de protection)
 - [x] Barrière de protection de l'autocall observée à maturité ou chaque jour
@@ -184,6 +185,7 @@ app.py                 # application Streamlit
 pricer/
 ├── market.py          # objet Market (spot, taux, dividende, vol, spread)
 ├── market_data.py     # téléchargement et calcul des données de marché
+├── schedule.py        # calendrier de l'autocall en tableau (dates calendaires, export CSV / Excel)
 ├── black_scholes.py   # formules fermées + greeks
 ├── monte_carlo.py     # simulation GBM + pricing européen
 ├── barriers.py        # puts down-and-in en formule fermée
