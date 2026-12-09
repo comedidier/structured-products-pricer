@@ -24,19 +24,23 @@ APP = str(Path(__file__).resolve().parent.parent / "app.py")
 ACTION_FICTIVE = {"spot": 50.0, "vol": 0.25, "div_yield": 0.02, "dividendes_12m": 1.0, "date": "2026-12-07",
                   "devise": "EUR", "devise_cotation": "EUR"}
 COURBE_FICTIVE = ({0.5: 0.02, 1: 0.025, 5: 0.03, 10: 0.035}, "2026-12-07")
+RESULTAT_ACCOR = [{"ticker": "AC.PA", "nom": "Accor", "place": "Paris", "devise": "EUR", "devise_cotation": "EUR"}]
 
 
 @pytest.fixture
 def donnees_fictives(monkeypatch):
     monkeypatch.setattr(market_data, "fetch_equity_data", lambda ticker: dict(ACTION_FICTIVE))
     monkeypatch.setattr(market_data, "fetch_ecb_curve", lambda timeout=10: COURBE_FICTIVE)
+    monkeypatch.setattr(market_data, "search_underlyings", lambda requete: RESULTAT_ACCOR)
     st.cache_data.clear()  # sinon le cache garderait les données d'un autre test
 
 
 @pytest.fixture
 def app(donnees_fictives):
+    """L'app, avec Accor choisi dans la barre de recherche (données fictives)."""
     at = AppTest.from_file(APP, default_timeout=120)
     at.run()
+    at.text_input(key="requete").input("accor").run()
     return at
 
 
@@ -123,10 +127,12 @@ def test_app_fonctionne_sans_internet(monkeypatch):
         raise OSError("pas de réseau")
     monkeypatch.setattr(market_data, "fetch_equity_data", erreur)
     monkeypatch.setattr(market_data, "fetch_ecb_curve", erreur)
+    monkeypatch.setattr(market_data, "search_underlyings", lambda requete: RESULTAT_ACCOR)
     st.cache_data.clear()
 
     at = AppTest.from_file(APP, default_timeout=120)
     at.run()
+    at.text_input(key="requete").input("accor").run()
     assert not at.exception
     assert any("indisponible" in e.value for e in at.sidebar.error)
     cliquer_price(at, "form_cpn")
@@ -150,7 +156,7 @@ def test_recherche_d_un_sous_jacent(app, monkeypatch):
     monkeypatch.setattr(market_data, "search_underlyings", lambda requete: RESULTATS_FICTIFS)
     monkeypatch.setattr(market_data, "fetch_equity_data",
                         lambda ticker: dict(ACTION_FICTIVE, spot=1.08, devise="GBP", devise_cotation="GBp"))
-    app.radio(key="mode_sous_jacent").set_value("Recherche").run()
+    app.text_input(key="requete").input("").run()
     assert not app.exception
     assert "Tapez" in app.info[0].value  # rien de choisi tant que la recherche est vide
 
@@ -166,6 +172,7 @@ def test_recherche_d_un_sous_jacent(app, monkeypatch):
     cliquer_price(app, "form_cpn")
     assert any("Taux sans risque GBP manquant" in e.value for e in app.error)
     assert not app.metric
+    assert "Données de marché" in [s.value for s in app.subheader]  # l'encadré reste affiché
     app.number_input(key="cpn_taux").set_value(4.0)
     cliquer_price(app, "form_cpn")
     assert metrique(app, "Participation au pair")
@@ -174,13 +181,12 @@ def test_recherche_d_un_sous_jacent(app, monkeypatch):
 
 def test_recherche_sans_resultat(app, monkeypatch):
     monkeypatch.setattr(market_data, "search_underlyings", lambda requete: [])
-    app.radio(key="mode_sous_jacent").set_value("Recherche").run()
     app.text_input(key="requete").input("zzzz").run()
     assert not app.exception
     assert "Aucune action" in app.sidebar.warning[0].value
 
 
-def test_pas_d_avertissement_devise_pour_le_cac40(app):
+def test_pas_d_avertissement_devise_pour_une_action_en_euros(app):
     assert not any("taux en euros" in w.value for w in app.warning)
 
 
@@ -314,7 +320,6 @@ def app_apple(app, monkeypatch):
     monkeypatch.setattr(market_data, "fetch_quanto_data", lambda t, d, p: {
         "rho": 0.3, "vol_fx": 0.08, "jours": 252, "paire": "USDEUR=X", "date": "2026-12-08"})
     st.cache_data.clear()
-    app.radio(key="mode_sous_jacent").set_value("Recherche").run()
     app.text_input(key="requete").input("apple").run()
     assert not app.exception
     return app
@@ -377,3 +382,38 @@ def test_champs_mis_a_jour_quand_les_donnees_changent(app, monkeypatch):
     app.run()
     assert champ(app, "form_cpn", "Spot").value == 52.0
     assert champ(app, "form_cpn", "Vol historique").value == 30.0
+
+
+
+# --- Étape 9a : interface ---------------------------------------------------------------
+
+def test_page_vide_sans_recherche(donnees_fictives):
+    """Une seule barre de recherche, plus de favoris : rien n'est pricé tant qu'aucune action n'est choisie."""
+    at = AppTest.from_file(APP, default_timeout=120).run()
+    assert not at.exception
+    assert not at.radio  # plus de choix « Favoris CAC 40 / Recherche », ni de formulaire
+    assert "Tapez" in at.info[0].value
+    assert not at.dataframe
+
+
+def test_sous_jacent_en_tete_des_donnees_de_marche(app):
+    tableau = app.dataframe[0].value
+    assert tableau["Paramètre"].tolist()[:4] == ["Sous-jacent", "Ticker", "Place de cotation", "Devise"]
+    assert tableau["Valeur"].tolist()[:4] == ["Accor", "AC.PA", "Paris", "EUR"]
+
+
+def test_devise_de_cotation_affichee(app, monkeypatch):
+    monkeypatch.setattr(market_data, "search_underlyings", lambda requete: [
+        {"ticker": "VOD.L", "nom": "Vodafone Group", "place": "London", "devise": "GBP", "devise_cotation": "GBp"}])
+    monkeypatch.setattr(market_data, "fetch_equity_data",
+                        lambda ticker: dict(ACTION_FICTIVE, spot=1.08, devise="GBP", devise_cotation="GBp"))
+    st.cache_data.clear()
+    app.text_input(key="requete").input("vodafone").run()
+    assert app.dataframe[0].value["Valeur"].tolist()[3] == "GBP (cotée en GBp)"
+
+
+def test_donnees_de_marche_sous_le_resultat(app):
+    """L'encadré « Données de marché » est affiché après (donc sous) le formulaire et le résultat."""
+    cliquer_price(app, "form_cpn")
+    titres = [s.value for s in app.subheader]
+    assert titres.index("Données de marché") > titres.index("Résultat — Accor (AC.PA)")

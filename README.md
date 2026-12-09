@@ -14,7 +14,7 @@ Pricer de produits structurés en Python : formules fermées de Black-Scholes et
 - [x] Pricing au pair (participation ou coupon qui fait valoir le produit 100 % moins la marge)
 - [x] Greeks de l'autocall par bump & reprice (avec common random numbers)
 - [x] Interface Streamlit
-- [x] Données de marché automatiques sur les actions du CAC 40 (Yahoo Finance, courbe des taux BCE)
+- [x] Données de marché automatiques (Yahoo Finance, courbes des taux BCE et du Trésor américain)
 - [x] Recherche de n'importe quelle action par nom ou ticker, avec sa devise de cotation
 - [x] Spot au dernier cours disponible (différé), avec son horodatage
 - [x] Autocall : période de non-rappel et barrière de rappel dégressive (step-down), avec calendrier de rappel
@@ -28,8 +28,8 @@ Pricer de produits structurés en Python : formules fermées de Black-Scholes et
 
 L'application Streamlit fonctionne comme un pricer de desk :
 
-1. on choisit le sous-jacent : parmi les favoris du CAC 40, ou en recherchant n'importe quelle action par nom ou ticker (« apple », « TTE », « Nestlé ») ; chaque résultat affiche son ticker, sa place de cotation et sa devise ;
-2. les données de marché sont téléchargées automatiquement et affichées avec leur source et leur date ;
+1. on recherche le sous-jacent dans une barre de recherche unique, par nom ou ticker (« accor », « apple », « TTE », « Nestlé ») ; chaque résultat affiche son ticker, sa place de cotation et sa devise ;
+2. les données de marché sont téléchargées automatiquement ; elles sont affichées en bas de page, sous le formulaire et le résultat, avec leur source et leur date, en commençant par le sous-jacent (nom, ticker, place de cotation, devise) ;
 3. on règle les paramètres du produit (et, si besoin, on corrige à la main les données de marché) ;
 4. le calcul ne se lance qu'au clic sur **Price** : coupon ou participation au pair, greeks, probabilités, heure du pricing et nombre de simulations.
 
@@ -54,8 +54,6 @@ Le dernier cours sert au pricing **indicatif** en cours de séance. Dans une ban
 Les prix sont exprimés dans la devise de cotation de l'action. Yahoo cote les actions de Londres en **pence (GBp)** : cours et dividendes sont divisés par 100 et traités en livres (GBP). Même traitement pour les cents sud-africains (ZAc) et les agorot israéliens (ILA).
 
 Les données et les résultats de recherche sont mis en cache une heure. Si Yahoo Finance ou la BCE ne répondent pas, l'application utilise des valeurs de secours (taux par défaut de 2,5 %) et le signale ; toutes les valeurs restent modifiables à la main.
-
-La liste des 40 sociétés est dans `pricer/data/cac40.py` : c'est la composition en vigueur depuis la révision du 22 décembre 2025. Euronext révise l'indice chaque trimestre, la liste est donc à mettre à jour. ArcelorMittal n'a pas de cotation parisienne sur Yahoo Finance : on utilise sa cotation d'Amsterdam (`MT.AS`).
 
 ## Le modèle
 
@@ -186,7 +184,6 @@ app.py                 # application Streamlit
 pricer/
 ├── market.py          # objet Market (spot, taux, dividende, vol, spread)
 ├── market_data.py     # téléchargement et calcul des données de marché
-├── data/cac40.py      # composition du CAC 40
 ├── black_scholes.py   # formules fermées + greeks
 ├── monte_carlo.py     # simulation GBM + pricing européen
 ├── barriers.py        # puts down-and-in en formule fermée

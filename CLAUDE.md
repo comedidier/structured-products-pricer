@@ -14,11 +14,10 @@ Côme débute en Python : explique ce que tu fais, en français, et privilégie 
 - `pricer/monte_carlo.py` : simulation GBM (grille régulière ou quelconque), pricing européen Monte Carlo.
 - `pricer/market.py` : dataclass `Market` (spot, rate, div_yield, vol, funding_spread).
 - `pricer/market_data.py` : données de marché automatiques et recherche de sous-jacents. Calculs purs (vol historique, dividende, interpolation de la courbe, mise en forme de la recherche, devises GBp → GBP, choix du spot entre dernier cours différé et clôture, courbe du Trésor US, paramètres quanto) séparés des téléchargements (yfinance, API BCE) pour être testés hors ligne.
-- `pricer/data/cac40.py` : composition du CAC 40 (nom, ticker Yahoo). À mettre à jour à chaque révision trimestrielle d'Euronext.
 - `pricer/barriers.py` : puts down-and-in (continu avec correction BGK, et européen).
 - `pricer/products/` : `CapitalProtectedNote`, `BarrierReverseConvertible`, `Autocall` (Phoenix ou Athena via `coupon_type` ; `PhoenixAutocall` est un alias).
 - `demo*.py` : une démo par produit, qui génère les graphiques de `images/`.
-- `app.py` : application Streamlit (`streamlit run app.py`) : choix du sous-jacent, données de marché, un formulaire par produit et bouton « Price ». Testée dans `tests/test_app.py` avec des données fictives (pas d'Internet dans les tests).
+- `app.py` : application Streamlit (`streamlit run app.py`) : recherche du sous-jacent, un formulaire par produit et bouton « Price », puis l'encadré des données de marché en bas de page. Testée dans `tests/test_app.py` avec des données fictives (pas d'Internet dans les tests).
 
 ## Conventions financières
 - Taux en continu, vol annuelle, maturités en années.

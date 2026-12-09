@@ -12,7 +12,7 @@ Les étapes sont classées de la plus simple à la plus avancée.
 
 - Recherche via `yf.Search(requete, max_results=10).quotes` (vérifier que la version installée de yfinance le propose). Garder les résultats de type `EQUITY` ; les indices et ETF sont optionnels.
 - Afficher pour chaque résultat : nom, ticker, place de cotation et **devise de cotation**.
-- Garder la liste du CAC 40 comme accès rapide (favoris).
+- Garder la liste du CAC 40 comme accès rapide (favoris). *(Retirée à l'étape 9a.)*
 - **Piège** : Yahoo cote les actions de Londres en **pence (GBp)** et non en livres (GBP). Il faut diviser le spot et les dividendes par 100 et traiter la devise comme GBP.
 - Mettre les résultats de recherche en cache.
 - Tests (hors ligne) : la fonction qui filtre et met en forme les résultats de recherche, et la conversion GBp → GBP.
@@ -140,3 +140,60 @@ Les étapes sont classées de la plus simple à la plus avancée.
 - **Solveur général** : choisir le paramètre à résoudre (coupon, barrière, prix d'émission) et fixer les autres.
 - **Term sheet en PDF** généré automatiquement.
 - **Prix bid/ask** sur le marché secondaire.
+
+---
+
+## Étape 9 : retours d'utilisation de Côme
+
+Cinq changements indépendants. Faire un commit par point, avec `pytest` vert à chaque fois.
+
+### 9a. Interface : sous-jacent et données de marché ✅ fait
+
+- **Supprimer les favoris CAC 40** : une seule barre de recherche pour toutes les actions. Retirer `pricer/data/cac40.py` et ses tests s'ils ne servent plus.
+- **Le sous-jacent fait partie des données de marché** : nom, ticker, place de cotation et devise en tête de l'encadré.
+- **L'encadré « Données de marché » passe sous le formulaire et le résultat**, au lieu d'être au-dessus.
+
+### 9b. Calendrier sous forme de tableau (type Excel)
+
+Remplacer le graphique « Calendrier de rappel » par un tableau, une ligne par événement :
+
+| Colonne | Contenu |
+|---|---|
+| Date | vraie date calendaire (jj/mm/aaaa), ajustée en jour ouvré (voir 9e) |
+| Événement | « Fixing best strike », « Strike », « Observation coupon », « Observation coupon + rappel », « Observation (non-rappel) », « Maturité » |
+| Barrière de rappel | en %, vide pendant le non-rappel |
+| Barrière de coupon | en % (Phoenix) ; pour l'Athena, coupon versé en cas de rappel (i × coupon) |
+| Barrière de protection | en %, uniquement à maturité, avec son type (européenne / quotidienne) |
+
+- Bouton pour télécharger le tableau en CSV ou Excel.
+- Test : nombre de lignes, ordre des dates, barrière de rappel vide sur les dates de non-rappel, niveaux du step-down.
+
+### 9c. Effet airbag / oxygène sur l'Athena (barrière de rappel finale abaissée)
+
+**Définition retenue** (le terme varie selon les émetteurs) : à maturité, l'Athena rembourse le capital **et tous les coupons** si le sous-jacent est au-dessus d'une barrière finale plus basse que la barrière de rappel (ex. rappel à 100 % pendant la vie du produit, mais 80 % ou 60 % à maturité). Uniquement pour l'Athena : sur un Phoenix, la barrière de coupon est déjà distincte de la barrière de rappel et l'effet mémoire rattrape déjà les coupons à maturité.
+
+- Le code le gère déjà : c'est le paramètre `final_coupon_barrier` de l'Athena. Il faut surtout revoir l'interface.
+- **Interface** (Athena uniquement) : une case « Effet airbag / oxygène (barrière finale abaissée) ». Si elle est cochée, un champ « Barrière finale » apparaît **juste en dessous**. Sinon, la barrière finale est égale à la dernière barrière de rappel.
+  - Comme pour le choix Phoenix / Athena, la case doit être **hors du formulaire**, sinon le champ n'apparaît qu'après un clic sur Price.
+- **L'option actuelle « airbag » est conservée**, juste en dessous, mais renommée pour éviter la confusion, par exemple « Airbag sur le capital (perte calculée depuis la barrière) ».
+- Tests : case décochée → identique à avant ; barrière finale à 60 % et fin à 70 % → 100 + n coupons ; coupon au pair plus bas avec une barrière finale abaissée.
+
+### 9d. Calendrier calé sur le best strike
+
+**Nouvelle règle** (remplace celle de l'étape 6, où le calendrier partait de la date de lancement) :
+
+> Date d'ancrage du calendrier = max(dernière date de strike, aujourd'hui + 14 jours)
+
+- La dernière date de strike est la dernière date de fixing du best strike, ou la date de strike s'il n'y a pas de best strike.
+- Les dates d'observation sont : ancrage + 1 période, ancrage + 2 périodes, etc. La maturité est : ancrage + durée du produit.
+- La contrainte « la période de lookback doit se terminer avant la 1re observation » devient inutile : la supprimer.
+- **Conséquence à vérifier et à expliquer** : avec ce calendrier, l'investisseur immobilise son capital pendant le best strike sans toucher de coupon. Le coupon au pair peut donc **augmenter** avec la durée du lookback au lieu de baisser (Claude Code l'avait mesuré à l'étape 6 : 7,10 % → 7,61 %). Remplacer le test « le coupon baisse avec le lookback » par un test qui **sépare les deux effets** : à calendrier identique, un niveau de référence plus bas fait baisser le coupon.
+- Tests : ancrage sur J+14 si le strike est plus proche ; ancrage sur le dernier fixing sinon ; dates d'observation et maturité correctes.
+
+### 9e. Dates de best strike personnalisées et jours fériés
+
+- Utiliser le calendrier de la place de cotation avec la librairie `exchange_calendars` (Paris `XPAR`, New York `XNYS`, Londres `XLON`, Suisse `XSWX`…), en faisant correspondre la place Yahoo au bon calendrier.
+- **Toutes les dates** (strike, fixings, observations, maturité) sont ajustées au jour ouvré suivant si elles tombent un jour de fermeture.
+- **Best strike personnalisé** : en plus de « quotidien » et « mensuel », un mode « dates choisies ». L'utilisateur coche les dates de fixing dans un calendrier où **les jours de fermeture sont grisés et impossibles à sélectionner**. `st.date_input` ne sait pas griser des jours : utiliser par exemple un `st.data_editor` (une ligne par jour, case à cocher, jours fermés désactivés) ou un composant calendrier si un composant fiable existe.
+- Côté pricer : `simulate_gbm_on_grid` accepte déjà des dates quelconques, il suffit de lui passer les dates choisies.
+- Tests : un jour férié (ex. 25 décembre à Paris) n'est jamais proposé ; une observation qui tombe un samedi est décalée au lundi ; des dates choisies régulières donnent le même prix que le mode « quotidien » ou « mensuel » correspondant.

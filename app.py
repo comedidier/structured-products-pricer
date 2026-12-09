@@ -5,7 +5,7 @@ Lancement :
     streamlit run app.py
 
 Fonctionnement :
-  1. on choisit un sous-jacent du CAC 40 dans la barre latérale ;
+  1. on recherche un sous-jacent (n'importe quelle action) dans la barre latérale ;
   2. les données de marché sont téléchargées (Yahoo Finance, BCE) et mises en cache 1 heure ;
   3. pour chaque produit, un formulaire reprend ces données (modifiables à la main)
      et les paramètres du produit ; le calcul ne se lance qu'au clic sur « Price ».
@@ -23,7 +23,6 @@ from pricer import Market, CapitalProtectedNote, BarrierReverseConvertible
 from pricer import market_data
 from pricer.black_scholes import bs_greeks
 from pricer.products.autocall import Autocall, step_down_barriers
-from pricer.data.cac40 import CAC40
 
 N_PATHS = 50_000  # trajectoires Monte Carlo (compromis précision / vitesse)
 SPREAD_DEFAUT_BP = 50
@@ -138,28 +137,24 @@ def donnees_quanto(ticker_action, devise_sj, devise_prod):
 
 
 st.sidebar.header("Sous-jacent")
-mode = st.sidebar.radio("Choix", ["Favoris CAC 40", "Recherche"], horizontal=True, key="mode_sous_jacent")
-
-if mode == "Favoris CAC 40":
-    nom, ticker = st.sidebar.selectbox("Action du CAC 40", CAC40, format_func=lambda x: f"{x[0]} ({x[1]})")
-    devise_attendue = "EUR"
-    st.sidebar.caption("Composition du CAC 40 en vigueur depuis le 22/12/2025.")
-else:
-    requete = st.sidebar.text_input("Nom ou ticker", placeholder="ex : apple, TTE, Nestlé", key="requete")
-    if not requete.strip():
-        st.info("Tapez le nom ou le ticker d'une action dans la barre latérale (ex : apple, TTE, Nestlé).")
-        st.stop()  # rien d'autre à afficher tant qu'aucun sous-jacent n'est choisi
-    try:
-        resultats = recherche(requete.strip())
-    except Exception as erreur:
-        st.sidebar.error(f"Recherche Yahoo Finance indisponible ({erreur}).")
-        st.stop()
-    if not resultats:
-        st.sidebar.warning(f"Aucune action trouvée pour « {requete} ».")
-        st.stop()
-    choix = st.sidebar.selectbox("Résultats", resultats, format_func=market_data.result_label)
-    nom, ticker, devise_attendue = choix["nom"], choix["ticker"], choix["devise"]
-    st.sidebar.caption("Actions uniquement (ni ETF, ni indices, ni futures).")
+requete = st.sidebar.text_input("Rechercher une action", placeholder="ex : accor, apple, TTE, Nestlé",
+                                key="requete", help="Nom de la société ou ticker Yahoo Finance.")
+if not requete.strip():
+    st.title("Pricer de produits structurés")
+    st.info("Tapez le nom ou le ticker d'une action dans la barre latérale (ex : accor, apple, TTE, Nestlé).")
+    st.stop()  # rien d'autre à afficher tant qu'aucun sous-jacent n'est choisi
+try:
+    resultats = recherche(requete.strip())
+except Exception as erreur:
+    st.sidebar.error(f"Recherche Yahoo Finance indisponible ({erreur}).")
+    st.stop()
+if not resultats:
+    st.sidebar.warning(f"Aucune action trouvée pour « {requete} ».")
+    st.stop()
+choix = st.sidebar.selectbox("Résultats", resultats, format_func=market_data.result_label)
+nom, ticker, devise_attendue = choix["nom"], choix["ticker"], choix["devise"]
+place = choix.get("place") or "—"
+st.sidebar.caption("Actions uniquement (ni ETF, ni indices, ni futures).")
 
 try:
     action = donnees_action(ticker)
@@ -217,98 +212,108 @@ def taux_sans_risque(maturite, devise_taux=None):
 
 
 # ----------------------------------------------------------------------
-# En-tête et encadré « Données de marché »
+# En-tête, et encadré « Données de marché » (affiché en bas de page)
 # ----------------------------------------------------------------------
 st.title("Pricer de produits structurés")
 st.caption(f"Sous-jacent : **{nom}** ({ticker}) — devise {devise} — produit en {devise_produit}"
            + (" (quanto)" if quanto else "") + f" — nominal 100 {devise_produit}, probabilités risque-neutres.")
 
-with st.container(border=True):
-    st.subheader("Données de marché")
-    def ligne_taux(devise_taux):
-        """(valeur, source, date) de la ligne « taux sans risque » d'une devise."""
-        courbe = courbes.get(devise_taux)
-        if courbe is None:
-            return "à saisir dans le formulaire", f"pas de source automatique en {devise_taux}", "—"
-        valeurs = " · ".join(f"{m}A {pct(taux_sans_risque(m, devise_taux)[0])}" for m in (1, 3, 5, 10))
-        return valeurs, courbe[2], date_fr(courbe[1]) if courbe[1] else "—"
+def afficher_donnees_marche():
+    """
+    Encadré « Données de marché » : le sous-jacent, puis chaque donnée avec sa valeur, sa source et sa date.
+    Affiché en bas de page, sous le formulaire et le résultat (appelé à la fin du script).
+    """
+    with st.container(border=True):
+        st.subheader("Données de marché")
+        def ligne_taux(devise_taux):
+            """(valeur, source, date) de la ligne « taux sans risque » d'une devise."""
+            courbe = courbes.get(devise_taux)
+            if courbe is None:
+                return "à saisir dans le formulaire", f"pas de source automatique en {devise_taux}", "—"
+            valeurs = " · ".join(f"{m}A {pct(taux_sans_risque(m, devise_taux)[0])}" for m in (1, 3, 5, 10))
+            return valeurs, courbe[2], date_fr(courbe[1]) if courbe[1] else "—"
 
-    lignes_taux = [(f"Taux sans risque {devise_produit}",) + ligne_taux(devise_produit)]
-    if quanto:
-        lignes_taux.append((f"Taux sans risque {devise}",) + ligne_taux(devise))
-        pq = parametres_quanto
-        date_q = date_fr(pq["date"]) if pq["date"] else "—"
-        lignes_taux += [
-            ("Corrélation action / change", nombre(pq["rho"], 2),
-             f"{pq['paire']} ({devise_produit}/{devise}), {pq['jours']} j", date_q),
-            ("Vol du change", pct(pq["vol_fx"]), f"{pq['paire']}, 1 an", date_q),
-        ]
-    # Spot : dernier cours différé si Yahoo le fournit, sinon dernière clôture
-    cloture = action.get("cloture", action["spot"])
-    if action.get("source_spot") == "dernier cours":
-        libelle_spot = "Spot — dernier cours (différé)"
-        source_spot = f"{source_action} — différé ~15 min"
-        date_spot = horodatage_fr(action.get("heure_spot"))
-    else:
-        libelle_spot = "Spot — dernière clôture"
-        source_spot = f"{source_action} — dernier cours indisponible"
-        date_spot = date_fr(action["date"])
-    st.dataframe({
-        "Paramètre": [libelle_spot, "Dernière clôture", "Volatilité", "Dividende"]
-                     + [l[0] for l in lignes_taux] + ["Spread émetteur"],
-        "Valeur": [
-            f"{nombre(action['spot'])} {devise}",
-            f"{nombre(cloture)} {devise}",
-            pct(action["vol"]),
-            f"{pct(action['div_yield'])} ({nombre(action['dividendes_12m'], 3)} {devise} sur 12 mois)",
-        ] + [l[1] for l in lignes_taux] + [
-            f"{SPREAD_DEFAUT_BP} bp",
-        ],
-        "Source": [
-            source_spot,
-            f"{source_action} — clôture",
-            f"{source_action} — 1 an de clôtures",
-            f"{source_action} — 12 mois / clôture",
-        ] + [l[2] for l in lignes_taux] + [
-            "saisie manuelle",
-        ],
-        "Date": [date_spot] + [date_fr(action["date"])] * 3 + [l[3] for l in lignes_taux] + ["—"],
-    }, hide_index=True, use_container_width=True)
-    st.warning(
-        "**La volatilité est historique, pas implicite.** Elle mesure les variations passées "
-        "du cours sur un an. Un desk utiliserait la volatilité implicite des options cotées, "
-        "qui dépend du strike et de la maturité (smile) : les prix affichés ici sont indicatifs.",
-        icon="⚠️",
-    )
-    st.caption(
-        "Les cours Yahoo Finance sont **différés** (environ 15 minutes sur Euronext) : le dernier cours "
-        "sert au pricing indicatif en séance. Pour un vrai produit, le strike est fixé sur le **cours de "
-        "clôture officiel** de la date de strike."
-    )
-    sans_courbe = [d for d in dict.fromkeys([devise_produit, devise]) if courbes.get(d) is None
-                   and (d == devise_produit or quanto)]
-    if sans_courbe:
+        lignes_taux = [(f"Taux sans risque {devise_produit}",) + ligne_taux(devise_produit)]
+        if quanto:
+            lignes_taux.append((f"Taux sans risque {devise}",) + ligne_taux(devise))
+            pq = parametres_quanto
+            date_q = date_fr(pq["date"]) if pq["date"] else "—"
+            lignes_taux += [
+                ("Corrélation action / change", nombre(pq["rho"], 2),
+                 f"{pq['paire']} ({devise_produit}/{devise}), {pq['jours']} j", date_q),
+                ("Vol du change", pct(pq["vol_fx"]), f"{pq['paire']}, 1 an", date_q),
+            ]
+        # Spot : dernier cours différé si Yahoo le fournit, sinon dernière clôture
+        cloture = action.get("cloture", action["spot"])
+        if action.get("source_spot") == "dernier cours":
+            libelle_spot = "Spot — dernier cours (différé)"
+            source_spot = f"{source_action} — différé ~15 min"
+            date_spot = horodatage_fr(action.get("heure_spot"))
+        else:
+            libelle_spot = "Spot — dernière clôture"
+            source_spot = f"{source_action} — dernier cours indisponible"
+            date_spot = date_fr(action["date"])
+        st.dataframe({
+            "Paramètre": ["Sous-jacent", "Ticker", "Place de cotation", "Devise",
+                          libelle_spot, "Dernière clôture", "Volatilité", "Dividende"]
+                         + [l[0] for l in lignes_taux] + ["Spread émetteur"],
+            "Valeur": [
+                nom, ticker, place,
+                devise + (f" (cotée en {action['devise_cotation']})"
+                          if action.get("devise_cotation", devise) != devise else ""),
+                f"{nombre(action['spot'])} {devise}",
+                f"{nombre(cloture)} {devise}",
+                pct(action["vol"]),
+                f"{pct(action['div_yield'])} ({nombre(action['dividendes_12m'], 3)} {devise} sur 12 mois)",
+            ] + [l[1] for l in lignes_taux] + [
+                f"{SPREAD_DEFAUT_BP} bp",
+            ],
+            "Source": [
+                "Yahoo Finance — recherche", "Yahoo Finance", "Yahoo Finance", "Yahoo Finance",
+                source_spot,
+                f"{source_action} — clôture",
+                f"{source_action} — 1 an de clôtures",
+                f"{source_action} — 12 mois / clôture",
+            ] + [l[2] for l in lignes_taux] + [
+                "saisie manuelle",
+            ],
+            "Date": ["—"] * 4 + [date_spot] + [date_fr(action["date"])] * 3 + [l[3] for l in lignes_taux] + ["—"],
+        }, hide_index=True, use_container_width=True)
         st.warning(
-            f"**Pas de courbe de taux automatique en {' ni en '.join(sans_courbe)}** (Bank of England, BNS : "
-            f"sources non automatisées). Saisissez le taux sans risque à la main dans le formulaire : "
-            f"le pricing est bloqué tant qu'il manque.",
-            icon="💱",
+            "**La volatilité est historique, pas implicite.** Elle mesure les variations passées "
+            "du cours sur un an. Un desk utiliserait la volatilité implicite des options cotées, "
+            "qui dépend du strike et de la maturité (smile) : les prix affichés ici sont indicatifs.",
+            icon="⚠️",
         )
-    if quanto:
-        st.info(
-            f"**Produit quanto** : la performance de {nom} est calculée en {devise} et payée en "
-            f"{devise_produit}, sans conversion. Le drift du sous-jacent devient "
-            f"r({devise}) − q − ρ·σ·σ_FX et les flux sont actualisés en {devise_produit}. ρ est la corrélation "
-            f"entre l'action et le change exprimé en {devise_produit} par {devise} ({parametres_quanto['paire']}).",
-            icon="💱",
+        st.caption(
+            "Les cours Yahoo Finance sont **différés** (environ 15 minutes sur Euronext) : le dernier cours "
+            "sert au pricing indicatif en séance. Pour un vrai produit, le strike est fixé sur le **cours de "
+            "clôture officiel** de la date de strike."
         )
-    if action.get("devise_cotation", devise) != devise:
-        st.caption(f"Cotation Yahoo en {action['devise_cotation']} : cours et dividendes convertis en {devise}.")
-    st.caption("Vol : écart-type des rendements log quotidiens × √252. Dividende : dividendes des 12 derniers mois "
-               "/ spot, converti en taux continu. Taux EUR : courbe zéro-coupon BCE des obligations d'État AAA "
-               "de la zone euro. Taux USD : courbe du Trésor américain (taux « par », convertis en continu). "
-               "Taux interpolés à la maturité du produit. Toutes les valeurs sont modifiables "
-               "dans le formulaire du produit.")
+        sans_courbe = [d for d in dict.fromkeys([devise_produit, devise]) if courbes.get(d) is None
+                       and (d == devise_produit or quanto)]
+        if sans_courbe:
+            st.warning(
+                f"**Pas de courbe de taux automatique en {' ni en '.join(sans_courbe)}** (Bank of England, BNS : "
+                f"sources non automatisées). Saisissez le taux sans risque à la main dans le formulaire : "
+                f"le pricing est bloqué tant qu'il manque.",
+                icon="💱",
+            )
+        if quanto:
+            st.info(
+                f"**Produit quanto** : la performance de {nom} est calculée en {devise} et payée en "
+                f"{devise_produit}, sans conversion. Le drift du sous-jacent devient "
+                f"r({devise}) − q − ρ·σ·σ_FX et les flux sont actualisés en {devise_produit}. ρ est la corrélation "
+                f"entre l'action et le change exprimé en {devise_produit} par {devise} ({parametres_quanto['paire']}).",
+                icon="💱",
+            )
+        if action.get("devise_cotation", devise) != devise:
+            st.caption(f"Cotation Yahoo en {action['devise_cotation']} : cours et dividendes convertis en {devise}.")
+        st.caption("Vol : écart-type des rendements log quotidiens × √252. Dividende : dividendes des 12 derniers mois "
+                   "/ spot, converti en taux continu. Taux EUR : courbe zéro-coupon BCE des obligations d'État AAA "
+                   "de la zone euro. Taux USD : courbe du Trésor américain (taux « par », convertis en continu). "
+                   "Taux interpolés à la maturité du produit. Toutes les valeurs sont modifiables "
+                   "dans le formulaire du produit.")
 
 
 def saisie_marche(prefixe):
@@ -369,8 +374,10 @@ def construire_marche(saisie, maturite):
             return valeur_saisie, "saisie manuelle"
         taux, source = taux_sans_risque(maturite, devise_taux)
         if taux is None:
-            st.error(f"**Taux sans risque {devise_taux} manquant** : pas de courbe automatique en {devise_taux}, "
-                     f"saisissez-le dans le formulaire.")
+            with col_resultat:  # colonne du résultat du produit affiché
+                st.error(f"**Taux sans risque {devise_taux} manquant** : pas de courbe automatique en "
+                         f"{devise_taux}, saisissez-le dans le formulaire.")
+            afficher_donnees_marche()  # l'encadré est en bas de page : on l'affiche avant d'arrêter le script
             st.stop()
         return taux, source
 
@@ -679,3 +686,9 @@ if produit == "Autocall":
     if not combinaison_refusee:  # pas d'ancien résultat sous le message d'erreur
         with col_resultat:
             afficher_resultat(f"res_ac_{type_ac}")
+
+
+# ----------------------------------------------------------------------
+# Encadré « Données de marché », sous le formulaire et le résultat
+# ----------------------------------------------------------------------
+afficher_donnees_marche()
