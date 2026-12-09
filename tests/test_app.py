@@ -44,13 +44,12 @@ def app(donnees_fictives):
     return at
 
 
-def champ(at, formulaire, libelle):
+def champ(at, libelle):
     """
-    Champ numérique d'un formulaire, retrouvé par son libellé.
+    Champ de marché du bandeau (commun aux trois produits), retrouvé par son libellé.
     (Sa clé contient l'heure des données de marché, qui change d'un test à l'autre.)
     """
-    prefixe = formulaire.removeprefix("form_") + "_"
-    return next(n for n in at.number_input if n.key.startswith(prefixe) and n.label.startswith(libelle))
+    return next(n for n in at.number_input if n.key.startswith("mkt_") and n.label.startswith(libelle))
 
 
 def metrique(at, libelle):
@@ -109,7 +108,7 @@ def test_vol_saisie_a_la_main(app):
     """La vol modifiée dans le formulaire est bien utilisée : plus de vol, plus de coupon."""
     cliquer_price(app, "form_brc")
     coupon_avant = en_nombre(metrique(app, "Coupon au pair"))
-    champ(app, "form_brc", "Vol historique").set_value(40.0)
+    champ(app, "Vol historique").set_value(40.0)
     cliquer_price(app, "form_brc")
     assert en_nombre(metrique(app, "Coupon au pair")) > coupon_avant
 
@@ -149,7 +148,7 @@ def test_app_fonctionne_sans_internet(monkeypatch):
     at.run()
     at.text_input(key="requete").input("accor").run()
     assert not at.exception
-    assert any("indisponible" in e.value for e in at.sidebar.error)
+    assert any("indisponible" in e.value for e in at.error)
     cliquer_price(at, "form_cpn")
     assert metrique(at, "Participation au pair")
 
@@ -177,7 +176,7 @@ def test_recherche_d_un_sous_jacent(app, monkeypatch):
 
     app.text_input(key="requete").input("vodafone").run()
     assert not app.exception
-    assert app.sidebar.selectbox[0].options == [
+    assert app.selectbox(key="choix_sous_jacent").options == [
         "VOD.L · London · GBP (cotée en GBp) — Vodafone Group",
         "VOD · NASDAQ · USD — Vodafone Group",
     ]
@@ -187,8 +186,8 @@ def test_recherche_d_un_sous_jacent(app, monkeypatch):
     cliquer_price(app, "form_cpn")
     assert any("Taux sans risque GBP manquant" in e.value for e in app.error)
     assert not app.metric
-    assert "Données de marché" in [s.value for s in app.subheader]  # l'encadré reste affiché
-    app.number_input(key="cpn_taux").set_value(4.0)
+    assert [e.label for e in app.expander] == ["Sources des données"]  # le bandeau reste affiché
+    app.number_input(key="mkt_taux").set_value(4.0)
     cliquer_price(app, "form_cpn")
     assert metrique(app, "Participation au pair")
     assert any("saisie manuelle" in c.value for c in app.caption)
@@ -198,7 +197,7 @@ def test_recherche_sans_resultat(app, monkeypatch):
     monkeypatch.setattr(market_data, "search_underlyings", lambda requete: [])
     app.text_input(key="requete").input("zzzz").run()
     assert not app.exception
-    assert "Aucune action" in app.sidebar.warning[0].value
+    assert "Aucune action" in app.warning[0].value
 
 
 def test_pas_d_avertissement_devise_pour_une_action_en_euros(app):
@@ -207,7 +206,7 @@ def test_pas_d_avertissement_devise_pour_une_action_en_euros(app):
 
 def test_taux_saisi_a_la_main(app):
     """Le taux saisi dans le formulaire remplace la courbe BCE (ex : sous-jacent hors zone euro)."""
-    app.number_input(key="cpn_taux").set_value(4.0)
+    app.number_input(key="mkt_taux").set_value(4.0)
     cliquer_price(app, "form_cpn")
     marche = Market(spot=50.0, rate=0.04, div_yield=0.02, vol=0.25, funding_spread=0.005)
     attendu = CapitalProtectedNote(maturity=5).fair_participation(marche, margin=0.01)
@@ -226,7 +225,7 @@ def test_affichage_du_dernier_cours_differe(app, monkeypatch):
     lignes = dict(zip(tableau["Paramètre"], zip(tableau["Valeur"], tableau["Date"])))
     assert lignes["Spot — dernier cours (différé)"] == ("50,50 EUR", "08/12 15:12 UTC+1")
     assert lignes["Dernière clôture"] == ("50,00 EUR", "07/12/2026")
-    assert champ(app, "form_cpn", "Spot").value == 50.5  # le formulaire part du dernier cours
+    assert champ(app, "Spot").value == 50.5  # le formulaire part du dernier cours
     assert any("clôture officiel" in c.value for c in app.caption)
 
 
@@ -393,7 +392,7 @@ def test_produit_quanto_en_eur(app_apple):
 def test_quanto_rho_saisi_a_la_main(app_apple):
     """rho et la vol du change sont modifiables ; rho = 0 : seul l'écart de taux joue."""
     app_apple.radio(key="devise_produit_USD").set_value("EUR").run()
-    champ(app_apple, "form_cpn", "Corrélation").set_value(0.0)
+    champ(app_apple, "Corrélation").set_value(0.0)
     cliquer_price(app_apple, "form_cpn")
     q_quanto = 0.02 + 0.03 - 0.047
     marche = Market(spot=200.0, rate=0.03, div_yield=q_quanto, vol=0.25, funding_spread=0.005)
@@ -408,13 +407,13 @@ def test_champs_mis_a_jour_quand_les_donnees_changent(app, monkeypatch):
     nouvelles valeurs, même si l'utilisateur ne les a pas touchés. Avec Streamlit récent, une
     clé de widget inchangée garderait l'ancienne valeur.
     """
-    assert champ(app, "form_cpn", "Spot").value == 50.0
+    assert champ(app, "Spot").value == 50.0
     monkeypatch.setattr(market_data, "fetch_equity_data", lambda ticker: dict(
         ACTION_FICTIVE, spot=52.0, vol=0.30, source_spot="dernier cours", heure_spot="2026-12-09T10:05:00+01:00"))
     st.cache_data.clear()
     app.run()
-    assert champ(app, "form_cpn", "Spot").value == 52.0
-    assert champ(app, "form_cpn", "Vol historique").value == 30.0
+    assert champ(app, "Spot").value == 52.0
+    assert champ(app, "Vol historique").value == 30.0
 
 
 
@@ -445,11 +444,21 @@ def test_devise_de_cotation_affichee(app, monkeypatch):
     assert app.dataframe[0].value["Valeur"].tolist()[3] == "GBP (cotée en GBp)"
 
 
-def test_donnees_de_marche_sous_le_resultat(app):
-    """L'encadré « Données de marché » est affiché après (donc sous) le formulaire et le résultat."""
+def test_mise_en_page_de_haut_en_bas(app):
+    """
+    Étape 10a : pas de barre latérale ; de haut en bas : le bandeau (recherche, données de marché, sources),
+    le choix du produit et son formulaire, puis le résultat.
+    """
     cliquer_price(app, "form_cpn")
-    titres = [s.value for s in app.subheader]
-    assert titres.index("Données de marché") > titres.index("Résultat — Accor (AC.PA)")
+    assert not app.sidebar.children  # barre latérale vide
+    # Éléments de la page dans l'ordre d'affichage
+    ordre = [(e.type, getattr(e, "key", None) or getattr(e, "label", None)) for e in app.main]
+    def position(type_element, cle=""):
+        return next(i for i, (t, k) in enumerate(ordre) if t == type_element and str(k).startswith(cle))
+    assert (position("text_input", "requete") < position("number_input", "mkt_spot")
+            < position("expander", "Sources des données") < position("radio", "produit")
+            < position("slider", "cpn_mat") < position("metric", "Participation"))
+
 
 
 
@@ -555,3 +564,41 @@ def test_dates_choisies_sans_aucune_date_refuse(app):
     cliquer_price(app, "form_ac")
     assert any("cochez au moins une date" in e.value for e in app.error)
     assert not app.metric
+
+
+
+# --- Étape 10a : bandeau du haut ------------------------------------------------------------
+
+def test_bandeau_identite_du_sous_jacent(app):
+    assert any("**Accor**" in m.value and "`AC.PA`" in m.value and "Paris" in m.value and "EUR" in m.value
+               for m in app.markdown)
+
+
+def test_bandeau_tous_les_champs_de_marche(app):
+    libelles = [n.label for n in app.number_input if n.key.startswith("mkt_")]
+    assert libelles == ["Spot (EUR)", "Vol historique (%)", "Dividende continu (%)", "Taux EUR (%)",
+                        "Spread émetteur (bp)", "Marge (%)"]
+    assert any("Dernier cours (différé)" in c.value or "Clôture du" in c.value for c in app.caption)
+
+
+def test_bandeau_quanto(app_apple):
+    app_apple.radio(key="devise_produit_USD").set_value("EUR").run()
+    libelles = [n.label for n in app_apple.number_input if n.key.startswith("mkt_")]
+    assert {"Taux USD (%)", "Corrélation ρ", "Vol du change (%)"} <= set(libelles)
+
+
+def test_champs_de_marche_communs_aux_produits(app):
+    """Un spot saisi une fois dans le bandeau sert à tous les produits."""
+    champ(app, "Spot").set_value(60.0).run()
+    cliquer_price(app, "form_cpn")
+    assert any("spot 60,00 EUR" in c.value for c in app.caption)
+    cliquer_price(app, "form_ac")
+    assert any("spot 60,00 EUR" in c.value and "Autocall" in c.value for c in app.caption)
+
+
+def test_sources_des_donnees_dans_l_encadre_depliable(app):
+    encadre = app.expander[0]
+    assert encadre.label == "Sources des données"
+    tableau = encadre.dataframe[0].value
+    assert {"Paramètre", "Valeur", "Source", "Date"} <= set(tableau.columns)
+    assert "Yahoo Finance — 1 an de clôtures" in tableau["Source"].tolist()

@@ -197,3 +197,57 @@ Remplacer le graphique « Calendrier de rappel » par un tableau, une ligne par 
 - **Best strike personnalisé** : en plus de « quotidien » et « mensuel », un mode « dates choisies ». L'utilisateur coche les dates de fixing dans un calendrier où **les jours de fermeture sont grisés et impossibles à sélectionner**. `st.date_input` ne sait pas griser des jours : utiliser par exemple un `st.data_editor` (une ligne par jour, case à cocher, jours fermés désactivés) ou un composant calendrier si un composant fiable existe.
 - Côté pricer : `simulate_gbm_on_grid` accepte déjà des dates quelconques, il suffit de lui passer les dates choisies.
 - Tests : un jour férié (ex. 25 décembre à Paris) n'est jamais proposé ; une observation qui tombe un samedi est décalée au lundi ; des dates choisies régulières donnent le même prix que le mode « quotidien » ou « mensuel » correspondant.
+
+---
+
+## Étape 10 : deuxième série de retours de Côme
+
+Trois changements indépendants, un commit par point, `pytest` vert à chaque fois.
+
+### 10a. Mise en page horizontale, sans barre latérale ✅ fait
+
+- **Supprimer la barre latérale de gauche.** Tout se fait sur la page principale (`layout="wide"`).
+- **Un bandeau horizontal en haut** (une ou deux lignes de `st.columns`), qui regroupe :
+  - le **sous-jacent** : barre de recherche, puis nom, ticker, place et devise ;
+  - les **données de marché** : spot (avec l'heure), vol, dividende, taux, spread de l'émetteur, marge, devise du produit et paramètres quanto si besoin.
+  Chaque valeur reste modifiable. Les sources et les dates détaillées passent dans un `st.expander` « Sources des données ».
+- **En dessous** : le choix du produit et ses paramètres, puis le bouton Price.
+- **Encore en dessous** : le résultat, puis le calendrier en tableau.
+- Adapter les tests de l'app (ils retrouvent les champs par libellé, ça devrait limiter les changements).
+
+### 10b. Best strike : choix de la date de fin sur un calendrier
+
+Remplacer le champ « durée du best strike en mois » par une logique de dates :
+
+- **L'utilisateur choisit la dernière date de best strike** dans un calendrier limité aux **12 prochains mois**, et une fréquence : **mensuelle**, **quotidienne** ou **dates choisies** (le mode 9e reste disponible).
+- **Les dates de fixing vont d'aujourd'hui jusqu'à cette date de fin** :
+  - mensuelle : on part de la date de fin et on recule d'un mois à chaque fois, tant que la date est ≥ aujourd'hui. Exemple au 9 décembre 2026 avec une fin le 9 février 2027 : 9 décembre 2026, 9 janvier 2027, 9 février 2027 ;
+  - quotidienne : tous les jours de bourse entre aujourd'hui et la date de fin.
+- Chaque date qui tombe un jour de fermeture de la place est **décalée au jour de bourse suivant**.
+- **Fixing le jour même** : si la première date de fixing est aujourd'hui, son niveau est le spot actuel (connu), et seuls les fixings suivants sont simulés.
+- La date de strike devient la première date de fixing. Le calendrier d'observations suit la règle de la 9d : ancrage = max(dernière date de fixing, aujourd'hui + 14 jours).
+- Tests : l'exemple du 9 décembre → 9 février donne exactement 3 fixings ; un fixing qui tombe le 25 décembre à Paris est décalé au 28 ; aucune date au-delà de 12 mois ; mode quotidien = tous les jours de bourse de la période ; prix identique à l'ancien mode quand les fixings sont les mêmes.
+
+### 10c. Note à capital garanti : coupons garantis et coupons conditionnels
+
+Ajouter des coupons à la note, sur un échéancier de fréquence choisie (annuel, semestriel, trimestriel) :
+
+- **Case « Ajouter des coupons garantis »** : un taux de coupon garanti et le **nombre de coupons garantis**. Ce sont les N premiers coupons de l'échéancier, versés quoi qu'il arrive.
+- **Case « Ajouter un coupon conditionnel (type Phoenix) »** : un taux, une **barrière** (ex. 80 %) et l'option effet mémoire. Ce coupon est versé aux dates restantes si le sous-jacent est au-dessus de la barrière à la date d'observation.
+- Les deux cases peuvent être cochées en même temps : les N premiers coupons sont garantis, les suivants conditionnels.
+- Comme les autres cases qui font apparaître des champs, elles doivent être **hors du formulaire**.
+
+**Pricing** :
+- Coupons garantis : flux certains, actualisés au taux de financement de l'émetteur (r + spread), comme le zéro-coupon.
+- Coupons conditionnels **sans mémoire** : chaque coupon est un call digital, avec une formule fermée : coupon × e^(−r tᵢ) × N(d2) avec d2 = [ln(1 / barrière) + (r − q − σ²/2) tᵢ] / (σ √tᵢ). Garder la convention de la note : la jambe optionnelle est actualisée à r.
+- Coupons conditionnels **avec mémoire** : le coupon dépend du chemin, donc Monte Carlo aux dates d'observation.
+- **Ce qu'on résout** : les coupons consomment du budget, donc la participation au pair baisse. Laisser le choix du paramètre à résoudre : la **participation** (coupons fixés) ou le **taux du coupon conditionnel** (participation fixée).
+
+**Tests** :
+- sans coupon → exactement la note actuelle ;
+- coupons garantis seuls → prix augmenté de la valeur actualisée exacte des coupons ;
+- coupon conditionnel sans mémoire → formule fermée = Monte Carlo (à 3 erreurs standard près) ;
+- avec mémoire ≥ sans mémoire ;
+- plus de coupons garantis → participation au pair plus basse ;
+- barrière conditionnelle plus haute → coupon au pair plus élevé ;
+- au pair, le prix vaut bien 100 × (1 − marge).

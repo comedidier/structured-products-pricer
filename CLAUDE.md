@@ -19,7 +19,7 @@ Côme débute en Python : explique ce que tu fais, en français, et privilégie 
 - `pricer/barriers.py` : puts down-and-in (continu avec correction BGK, et européen).
 - `pricer/products/` : `CapitalProtectedNote`, `BarrierReverseConvertible`, `Autocall` (Phoenix ou Athena via `coupon_type` ; `PhoenixAutocall` est un alias).
 - `demo*.py` : une démo par produit, qui génère les graphiques de `images/`.
-- `app.py` : application Streamlit (`streamlit run app.py`) : recherche du sous-jacent, un formulaire par produit et bouton « Price », puis l'encadré des données de marché en bas de page. Testée dans `tests/test_app.py` avec des données fictives (pas d'Internet dans les tests).
+- `app.py` : application Streamlit (`streamlit run app.py`) : une page sans barre latérale ; de haut en bas : bandeau (recherche du sous-jacent, données de marché communes aux produits, encadré « Sources des données »), formulaire du produit et bouton « Price », résultat et calendrier. Testée dans `tests/test_app.py` avec des données fictives (pas d'Internet dans les tests).
 
 ## Conventions financières
 - Taux en continu, vol annuelle, maturités en années.
