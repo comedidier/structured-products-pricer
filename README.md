@@ -1,5 +1,7 @@
 # Structured Products Pricer
 
+**Essayer l'application en ligne : [structured-products-pricer.streamlit.app](https://structured-products-pricer.streamlit.app)** (Streamlit Community Cloud ; si elle est en veille, cliquer pour la réveiller). Mise en ligne : voir [docs/deploiement.md](docs/deploiement.md).
+
 Pricer de produits structurés en Python : formules fermées de Black-Scholes et moteur Monte Carlo, validés l'un contre l'autre.
 
 > Projet en cours.

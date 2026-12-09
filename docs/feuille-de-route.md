@@ -274,7 +274,7 @@ Ajouter des coupons à la note, sur un échéancier de fréquence choisie (annue
 
 ---
 
-## Étape 12 : lien public (Streamlit Community Cloud)
+## Étape 12 : lien public (Streamlit Community Cloud) ✅ dépôt prêt, déploiement à faire par Côme
 
 Objectif : une adresse du type `https://structured-products-pricer.streamlit.app` accessible à tous.
 

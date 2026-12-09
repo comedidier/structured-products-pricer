@@ -164,7 +164,7 @@ if requete.strip():
     try:
         resultats = recherche(requete.strip())
     except Exception as erreur:
-        bandeau.error(f"Recherche Yahoo Finance indisponible ({erreur}). Saisissez les données à la main.")
+        bandeau.error(market_data.message_erreur_yahoo(erreur, "Recherche Yahoo Finance et données"))
     else:
         if not resultats:
             bandeau.warning(f"Aucune action trouvée pour « {requete} ».")
@@ -189,8 +189,7 @@ if sous_jacent_choisi:
         source_action = "Yahoo Finance"
     except Exception as erreur:
         source_action = "indisponible, à saisir à la main"
-        bandeau.error(f"Données Yahoo Finance indisponibles pour {ticker} ({erreur}). "
-                      "Saisissez spot, vol et dividende à la main dans le bandeau.")
+        bandeau.error(market_data.message_erreur_yahoo(erreur, f"Données Yahoo Finance de {ticker}"))
 donnees_ok = action["spot"] is not None  # données de marché téléchargées
 
 devise = action.get("devise") or devise_attendue
@@ -227,7 +226,7 @@ if quanto:
     except Exception as erreur:
         parametres_quanto = {"rho": None, "vol_fx": None, "jours": 0, "paire": market_data.fx_ticker(devise, devise_produit),
                              "date": None, "source": "indisponible, à saisir"}
-        bandeau.warning(f"Historique du change indisponible ({erreur}) : saisissez ρ et la vol du change.")
+        bandeau.warning(market_data.message_erreur_yahoo(erreur, "Historique du change (ρ, vol du change)"))
 
 
 def taux_sans_risque(maturite, devise_taux=None):

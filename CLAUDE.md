@@ -18,6 +18,7 @@ Côme débute en Python : explique ce que tu fais, en français, et privilégie 
 - `pricer/calendars.py` : jours de bourse de la place de cotation (`exchange_calendars`, place trouvée par le suffixe du ticker Yahoo ; place inconnue : week-ends seulement).
 - `pricer/barriers.py` : puts down-and-in (continu avec correction BGK, et européen).
 - `pricer/products/` : `CapitalProtectedNote` (coupons garantis et conditionnels optionnels ; coupon sans mémoire en formule fermée, avec mémoire en Monte Carlo), `BarrierReverseConvertible`, `Autocall` (Phoenix ou Athena via `coupon_type` ; `PhoenixAutocall` est un alias).
+- `.streamlit/config.toml` et `docs/deploiement.md` : mise en ligne sur Streamlit Community Cloud (déployée par Côme ; chaque push sur `main` met l'app à jour). Secrets éventuels dans `.streamlit/secrets.toml`, jamais commité. `tests/test_deploiement.py` vérifie que le dépôt reste déployable.
 - `demo*.py` : une démo par produit, qui génère les graphiques de `images/`.
 - `app.py` : application Streamlit (`streamlit run app.py`) : une page sans barre latérale ; de haut en bas : bandeau (recherche du sous-jacent, données de marché communes aux produits, encadré « Sources des données »), formulaire du produit et bouton « Price », résultat et calendrier. Testée dans `tests/test_app.py` avec des données fictives (pas d'Internet dans les tests).
 

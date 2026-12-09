@@ -8,3 +8,7 @@ venv/
 
 # Historique de sessions R (RStudio)
 .Rhistory
+
+# Secrets (clés d'API, etc.) : jamais sur GitHub
+.streamlit/secrets.toml
+.env

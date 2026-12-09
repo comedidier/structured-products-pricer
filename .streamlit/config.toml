@@ -1,0 +1,11 @@
+# Réglages Streamlit, utilisés en local et sur Streamlit Community Cloud.
+# Pas de secret ici : ce fichier est publié sur GitHub (les secrets iraient dans
+# .streamlit/secrets.toml, exclu du dépôt par .gitignore).
+
+[client]
+# Barre d'outils réduite : les visiteurs ne voient pas le bouton « Deploy » ni le menu développeur.
+toolbarMode = "minimal"
+
+[browser]
+# Pas de statistiques d'usage envoyées à Streamlit.
+gatherUsageStats = false

@@ -287,6 +287,24 @@ def search_underlyings(query, max_results=10):
     return format_search_results(quotes, currencies)
 
 
+def est_limite_de_requetes(erreur) -> bool:
+    """
+    Vrai si Yahoo Finance a refusé la requête pour excès de demandes (« Too Many Requests », HTTP 429).
+    Fréquent sur les serveurs partagés (Streamlit Community Cloud) : beaucoup d'apps passent par la même adresse.
+    """
+    texte = f"{type(erreur).__name__} {erreur}".lower()
+    return any(motif in texte for motif in ("ratelimit", "rate limit", "too many requests", "429"))
+
+
+def message_erreur_yahoo(erreur, quoi="Données Yahoo Finance") -> str:
+    """Message clair à afficher quand Yahoo Finance ne répond pas, selon la cause de l'erreur."""
+    if est_limite_de_requetes(erreur):
+        return (f"{quoi} momentanément indisponibles : Yahoo Finance limite le nombre de requêtes depuis ce "
+                f"serveur (« Too Many Requests »). Réessayez dans quelques minutes, ou saisissez les données "
+                f"à la main dans le bandeau.")
+    return f"{quoi} indisponibles ({erreur}). Saisissez les données à la main dans le bandeau."
+
+
 def fetch_equity_data(ticker):
     """
     Spot, vol historique 1 an, dividende et devise d'une action, via Yahoo Finance.
