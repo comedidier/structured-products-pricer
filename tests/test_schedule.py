@@ -1,7 +1,7 @@
 """Tests du calendrier de l'autocall sous forme de tableau (étape 9b)."""
 
 from dataclasses import replace
-from datetime import date
+from datetime import date, timedelta
 from io import BytesIO
 
 import numpy as np
@@ -229,3 +229,107 @@ def test_dates_choisies_dans_le_tableau_et_l_ancrage():
     assert tableau[tableau["Événement"] == "Fixing best strike"]["Date"].tolist() == choisies
     assert date_ancrage(ac, STRIKE, AVANT, PARIS) == date(2027, 1, 20)  # dernière date choisie
     assert delai_ancrage(ac, STRIKE, AVANT, PARIS) == pytest.approx(42 / 365)
+
+
+# --- Étape 10b : best strike défini par sa date de fin ---------------------------------------
+
+from pricer.schedule import derniere_date_best_strike, fixings_best_strike, parametres_best_strike
+
+AUJOURD_HUI = date(2026, 12, 9)  # un mercredi
+PARIS = CalendrierBourse("XPAR", "Euronext Paris", debut=date(2026, 1, 1))
+
+
+def test_exemple_mensuel_9_decembre_9_fevrier():
+    """L'exemple de la feuille de route : exactement 3 fixings (le 9 janvier 2027 est un samedi)."""
+    fixings = fixings_best_strike(date(2027, 2, 9), "monthly", PARIS, AUJOURD_HUI)
+    assert fixings == [date(2026, 12, 9), date(2027, 1, 11), date(2027, 2, 9)]
+    sans_feries = fixings_best_strike(date(2027, 2, 9), "monthly", aujourd_hui=AUJOURD_HUI)
+    assert len(sans_feries) == 3
+
+
+def test_mensuel_recule_depuis_la_fin_et_s_arrete_a_aujourd_hui():
+    """Fin le 19/02 : 19/02, 19/01, 19/12 (samedi, décalé au 21) ; le 19/11 est avant aujourd'hui, donc exclu."""
+    fixings = fixings_best_strike(date(2027, 2, 19), "monthly", PARIS, AUJOURD_HUI)
+    assert fixings == [date(2026, 12, 21), date(2027, 1, 19), date(2027, 2, 19)]  # 19/12 : samedi
+
+
+def test_fixing_le_25_decembre_decale_au_28_a_paris():
+    fixings = fixings_best_strike(date(2027, 2, 25), "monthly", PARIS, AUJOURD_HUI)
+    assert fixings[0] == date(2026, 12, 28)  # 25/12 férié, 26 et 27 week-end
+    assert date(2026, 12, 25) not in fixings
+
+
+def test_jamais_au_dela_de_12_mois():
+    limite = derniere_date_best_strike(PARIS, AUJOURD_HUI)
+    assert limite == date(2027, 12, 9)
+    for frequence in ("monthly", "daily"):
+        assert max(fixings_best_strike(limite, frequence, PARIS, AUJOURD_HUI)) <= date(2027, 12, 9)
+    assert len(fixings_best_strike(limite, "monthly", PARIS, AUJOURD_HUI)) == 13
+    with pytest.raises(ValueError, match="12 mois"):
+        fixings_best_strike(date(2027, 12, 10), "monthly", PARIS, AUJOURD_HUI)
+    with pytest.raises(ValueError, match="entre aujourd'hui"):
+        fixings_best_strike(date(2026, 12, 8), "daily", PARIS, AUJOURD_HUI)
+
+
+def test_limite_de_12_mois_reculee_au_jour_de_bourse():
+    """Si le jour à 12 mois est fermé, la dernière fin possible est le jour de bourse d'avant."""
+    assert derniere_date_best_strike(PARIS, date(2026, 12, 25)) == date(2027, 12, 24)
+
+
+def test_quotidien_tous_les_jours_de_bourse_de_la_periode():
+    fin = date(2027, 1, 15)
+    fixings = fixings_best_strike(fin, "daily", PARIS, AUJOURD_HUI)
+    jours = [AUJOURD_HUI + timedelta(days=i) for i in range((fin - AUJOURD_HUI).days + 1)]
+    assert fixings == [j for j in jours if PARIS.est_ouvert(j)]
+    assert fixings[0] == AUJOURD_HUI and fixings[-1] == fin
+    assert date(2026, 12, 25) not in fixings and date(2027, 1, 1) not in fixings
+    assert len(fixings) == 26
+
+
+def test_dates_choisies_dans_la_periode_et_jours_ouverts_seulement():
+    choisies = [date(2027, 1, 20), date(2026, 12, 25), date(2026, 12, 15), date(2027, 3, 1), date(2026, 12, 1)]
+    fixings = fixings_best_strike(date(2027, 2, 1), "custom", PARIS, AUJOURD_HUI, dates_choisies=choisies)
+    assert fixings == [date(2026, 12, 15), date(2027, 1, 20)]
+    with pytest.raises(ValueError, match="au moins une date"):
+        fixings_best_strike(date(2027, 2, 1), "custom", PARIS, AUJOURD_HUI, dates_choisies=[])
+    with pytest.raises(ValueError, match="inconnue"):
+        fixings_best_strike(date(2027, 2, 1), "weekly", PARIS, AUJOURD_HUI)
+
+
+def test_fixing_le_jour_meme_au_spot_actuel():
+    """Premier fixing aujourd'hui : c'est le strike, à délai nul (niveau = spot actuel, connu)."""
+    fixings = fixings_best_strike(date(2027, 2, 9), "monthly", PARIS, AUJOURD_HUI)
+    parametres = parametres_best_strike(fixings, AUJOURD_HUI)
+    assert parametres["strike_delay"] == 0
+    assert parametres["lookback_dates"] == pytest.approx((33 / 365, 62 / 365))  # 11/01 et 09/02
+    ac = Autocall(maturity=2, observation_frequency=4, **parametres)
+    assert list(ac.lookback_times()) == pytest.approx([33 / 365, 62 / 365])  # seuls ceux-là sont simulés
+
+
+def test_aujourd_hui_ferme_premier_fixing_au_jour_de_bourse_suivant():
+    samedi = date(2026, 12, 12)
+    fixings = fixings_best_strike(date(2027, 1, 12), "monthly", PARIS, samedi)
+    assert fixings == [date(2026, 12, 14), date(2027, 1, 12)]
+    assert parametres_best_strike(fixings, samedi)["strike_delay"] == pytest.approx(2 / 365)
+
+
+def test_un_seul_fixing_pas_de_best_strike():
+    parametres = parametres_best_strike([AUJOURD_HUI], AUJOURD_HUI)
+    assert parametres == {"strike_delay": 0.0}
+
+
+def test_prix_identique_a_l_ancien_mode_avec_les_memes_fixings():
+    """
+    Ancien mode (9e) : date de strike + dates choisies après le strike. Nouveau mode (10b) : la liste des
+    fixings, dont le premier est le strike. Mêmes dates => mêmes paramètres et même prix.
+    """
+    from pricer.market import Market
+    marche = Market(spot=100, rate=0.03, div_yield=0.02, vol=0.25, funding_spread=0.005)
+    strike, apres = date(2026, 12, 14), [date(2027, 1, 14), date(2027, 2, 15)]
+    ancien = Autocall(maturity=2, observation_frequency=4, strike_delay=en_annees(AUJOURD_HUI, strike),
+                      lookback_frequency="custom", lookback_dates=tuple(en_annees(strike, j) for j in apres))
+    fixings = fixings_best_strike(date(2027, 2, 14), "monthly", PARIS, AUJOURD_HUI)
+    assert fixings == [strike] + apres
+    nouveau = Autocall(maturity=2, observation_frequency=4, **parametres_best_strike(fixings, AUJOURD_HUI))
+    assert nouveau == ancien
+    assert nouveau.price_mc(marche, n_paths=20_000, seed=3) == ancien.price_mc(marche, n_paths=20_000, seed=3)

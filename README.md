@@ -20,6 +20,7 @@ Pricer de produits structurés en Python : formules fermées de Black-Scholes et
 - [x] Autocall : période de non-rappel et barrière de rappel dégressive (step-down)
 - [x] Calendrier de l'autocall en tableau (dates, événements, barrières, coupons), téléchargeable en CSV et en Excel
 - [x] Jours de bourse de la place de cotation (jours fériés) et best strike sur dates choisies
+- [x] Best strike défini par sa date de fin (12 mois max), fixings mensuels, quotidiens ou choisis
 - [x] Autocall Athena (coupons « boule de neige » versés au rappel)
 - [x] Effet airbag sur l'autocall (perte calculée depuis la barrière de protection)
 - [x] Effet airbag / oxygène sur l'Athena (barrière finale abaissée à maturité)
@@ -160,6 +161,14 @@ Exemple sur Accor (Phoenix 5 ans, coupon 70 %, protection 60 %) : coupon au pair
 **Calendrier calé sur le best strike** (`calendar_start`) : les observations partent d'une date d'ancrage, et non du strike :
 
 > ancrage = max(dernière date de strike, aujourd'hui + 14 jours)
+
+**Dans l'app, le best strike se définit par sa date de fin** (dans les 12 prochains mois) et une fréquence. Les fixings vont d'aujourd'hui à cette date (`fixings_best_strike` dans `pricer/schedule.py`) :
+
+- mensuel : on part de la date de fin et on recule d'un mois tant que la date est ≥ aujourd'hui (au 09/12/2026 avec une fin au 09/02/2027 : 09/12, 09/01 → 11/01 car samedi, 09/02, donc 3 fixings) ;
+- quotidien : tous les jours de bourse de la période ;
+- dates choisies : les jours cochés dans le calendrier.
+
+Chaque date fermée est décalée au jour de bourse suivant. **Le strike est le premier fixing** : s'il tombe aujourd'hui, son niveau est le spot actuel (délai nul) et seuls les fixings suivants sont simulés (`parametres_best_strike`).
 
 La dernière date de strike est le dernier fixing du best strike, ou la date de strike sans best strike. Observations : ancrage + 1 période, + 2 périodes… ; maturité : ancrage + durée du produit. La règle est calculée sur les vraies dates dans `pricer/schedule.py`, puis passée au modèle en années : le tableau du calendrier et le prix utilisent le même ancrage.
 

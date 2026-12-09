@@ -64,6 +64,72 @@ def dates_fixings_best_strike(ac, date_strike: date, calendrier: CalendrierBours
     return calendrier.jours_ouvres_apres(jour_ouvre_suivant(date_strike, calendrier), n)
 
 
+HORIZON_BEST_STRIKE_MOIS = 12  # la fin du best strike se choisit dans les 12 prochains mois
+FREQUENCES_BEST_STRIKE = ("monthly", "daily", "custom")
+
+
+def derniere_date_best_strike(calendrier: CalendrierBourse = WEEKENDS, aujourd_hui: date | None = None) -> date:
+    """
+    Dernière fin de best strike possible : le dernier jour de bourse dans les 12 prochains mois.
+    (Un jour de bourse, pour qu'aucun fixing décalé ne dépasse les 12 mois.)
+    """
+    jour = ajouter_mois(aujourd_hui or date.today(), HORIZON_BEST_STRIKE_MOIS)
+    while not calendrier.est_ouvert(jour):
+        jour -= timedelta(days=1)
+    return jour
+
+
+def fixings_best_strike(date_fin: date, frequence: str, calendrier: CalendrierBourse = WEEKENDS,
+                        aujourd_hui: date | None = None, dates_choisies=()) -> list[date]:
+    """
+    Toutes les dates de fixing du best strike, d'aujourd'hui jusqu'à `date_fin`, dans l'ordre.
+    La première est la date de strike.
+
+      - "monthly" : on part de la date de fin et on recule d'un mois à chaque fois, tant que la
+        date est >= aujourd'hui. Ex. au 09/12/2026, fin le 09/02/2027 : 09/12, 09/01, 09/02 ;
+      - "daily"   : tous les jours de bourse entre aujourd'hui et la date de fin (inclus) ;
+      - "custom"  : les dates choisies (cochées dans l'app) dans cette période.
+    Une date qui tombe un jour de fermeture de la bourse est décalée au jour de bourse suivant.
+    """
+    aujourd_hui = aujourd_hui or date.today()
+    if frequence not in FREQUENCES_BEST_STRIKE:
+        raise ValueError(f"fréquence de best strike inconnue : {frequence!r}")
+    limite = derniere_date_best_strike(calendrier, aujourd_hui)
+    if not aujourd_hui <= date_fin <= limite:
+        raise ValueError(f"la fin du best strike doit être entre aujourd'hui et le {limite:%d/%m/%Y} "
+                         f"({HORIZON_BEST_STRIKE_MOIS} mois)")
+    if frequence == "monthly":
+        dates, k = [], 0
+        while (jour := ajouter_mois(date_fin, -k)) >= aujourd_hui:
+            dates.append(calendrier.jour_ouvre_suivant(jour))
+            k += 1
+    elif frequence == "daily":
+        dates = [aujourd_hui + timedelta(days=i) for i in range((date_fin - aujourd_hui).days + 1)]
+        dates = [jour for jour in dates if calendrier.est_ouvert(jour)]
+    else:
+        dates = [jour for jour in dates_choisies if aujourd_hui <= jour <= date_fin and calendrier.est_ouvert(jour)]
+    dates = sorted(set(dates))
+    if not dates:
+        raise ValueError("aucune date de fixing : choisissez au moins une date de best strike")
+    return dates
+
+
+def parametres_best_strike(fixings: list[date], aujourd_hui: date | None = None) -> dict:
+    """
+    Paramètres de l'Autocall pour ces fixings : le premier est le strike (strike_delay, en années
+    depuis aujourd'hui), les suivants sont des dates de best strike « choisies » (en années depuis
+    le strike). Strike aujourd'hui : strike_delay = 0, le niveau du jour est le spot actuel (connu)
+    et seuls les fixings suivants sont simulés.
+    """
+    aujourd_hui = aujourd_hui or date.today()
+    strike = fixings[0]
+    parametres = {"strike_delay": en_annees(aujourd_hui, strike)}
+    if len(fixings) > 1:
+        parametres |= {"lookback_frequency": "custom",
+                       "lookback_dates": tuple(en_annees(strike, jour) for jour in fixings[1:])}
+    return parametres
+
+
 def date_ancrage(ac, date_strike: date, aujourd_hui: date | None = None,
                  calendrier: CalendrierBourse = WEEKENDS) -> date:
     """

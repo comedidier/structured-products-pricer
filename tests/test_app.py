@@ -307,24 +307,31 @@ def test_autocall_strike_futur(app):
 
 def test_autocall_best_strike(app):
     """
-    Étape 9d : le calendrier part de la fin du best strike. 6 mois avec des observations trimestrielles,
-    refusé à l'étape 6, est maintenant accepté : la 1re observation tombe 3 mois après le dernier fixing.
+    Étapes 9d et 10b : best strike mensuel jusqu'à une date de fin à 6 mois. Le calendrier part du
+    dernier fixing ; la 1re observation tombe 3 mois après.
     """
     from datetime import date
-    from pricer.schedule import ajouter_mois, jour_ouvre_suivant
+    from pricer.calendars import calendrier_du_ticker
+    from pricer.schedule import ajouter_mois, fixings_best_strike
+    paris = calendrier_du_ticker("AC.PA")
     app.radio(key="produit").set_value("Autocall").run()
-    app.selectbox(key="ac_best_strike").set_value("6 mois")
-    app.selectbox(key="ac_lookback_freq").set_value("Mensuels")
+    app.selectbox(key="ac_best_strike").set_value("Mensuel").run()
+    fin = ajouter_mois(date.today(), 6)
+    app.date_input(key="ac_fin_best_strike").set_value(fin).run()
     cliquer_price(app, "form_ac")
     assert not app.error
-    ancrage = jour_ouvre_suivant(ajouter_mois(date.today(), 6))  # dernier fixing mensuel
-    assert any("best strike 6 mois" in c.value and f"calendrier à partir du {ancrage:%d/%m/%Y}" in c.value
-               for c in app.caption)
+    fixings = fixings_best_strike(fin, "monthly", paris)
+    ancrage = fixings[-1]
+    assert any(f"best strike mensuel jusqu'au {ancrage:%d/%m/%Y} ({len(fixings)} fixings)" in c.value
+               and f"calendrier à partir du {ancrage:%d/%m/%Y}" in c.value for c in app.caption)
     calendrier = next(d.value for d in app.dataframe if "Événement" in d.value.columns)
     evenements = calendrier["Événement"].tolist()
-    assert evenements[1:7] == ["Fixing best strike"] * 6
-    assert evenements[7] == "Observation coupon + rappel"
-    assert calendrier["Date"].iloc[7] == f"{jour_ouvre_suivant(ajouter_mois(ancrage, 3)):%d/%m/%Y}"
+    n = len(fixings) - 1  # le premier fixing est le strike
+    assert calendrier["Date"].iloc[0] == f"{fixings[0]:%d/%m/%Y}"
+    assert evenements[1:1 + n] == ["Fixing best strike"] * n
+    assert calendrier["Date"].iloc[1:1 + n].tolist() == [f"{j:%d/%m/%Y}" for j in fixings[1:]]
+    assert evenements[1 + n] == "Observation coupon + rappel"
+    assert calendrier["Date"].iloc[1 + n] == f"{paris.jour_ouvre_suivant(ajouter_mois(ancrage, 3)):%d/%m/%Y}"
     assert 0 < en_nombre(metrique(app, "Coupon au pair")) < 0.5
 
 
@@ -510,10 +517,13 @@ def test_barriere_finale_au_dessus_du_rappel_refusee(app):
 
 # --- Étape 9e : jours de bourse et dates de best strike choisies ---------------------------
 
-def ouvrir_dates_choisies(app, best_strike="1 mois"):
+def ouvrir_dates_choisies(app, mois=1):
+    """Autocall, best strike sur dates choisies, fin dans `mois` mois."""
+    from datetime import date
+    from pricer.schedule import ajouter_mois
     app.radio(key="produit").set_value("Autocall").run()
-    app.selectbox(key="ac_best_strike").set_value(best_strike).run()
-    app.selectbox(key="ac_lookback_freq").set_value("Dates choisies").run()
+    app.selectbox(key="ac_best_strike").set_value("Dates choisies").run()
+    app.date_input(key="ac_fin_best_strike").set_value(ajouter_mois(date.today(), mois)).run()
 
 
 def cases_de_fixing(app):
@@ -528,7 +538,7 @@ def test_calendrier_des_dates_choisies_sans_clic_sur_price(app):
     from pricer.calendars import calendrier_du_ticker
     ouvrir_dates_choisies(app)
     cases = cases_de_fixing(app)
-    assert len(cases) >= 28  # un mois de jours, du lendemain du strike à strike + 1 mois
+    assert len(cases) >= 28  # un mois de jours, d'aujourd'hui à la date de fin
     paris = calendrier_du_ticker("AC.PA")
     for jour, case in cases.items():
         assert case.disabled == (not paris.est_ouvert(jour))  # fermé <=> impossible à cocher
@@ -539,30 +549,32 @@ def test_calendrier_des_dates_choisies_sans_clic_sur_price(app):
 def test_jour_ferie_jamais_propose(app):
     """Si Noël (fermé à Paris) est dans la période, sa case est grisée."""
     from datetime import date
-    ouvrir_dates_choisies(app, "6 mois")
+    ouvrir_dates_choisies(app, 6)
     cases = cases_de_fixing(app)
     noels = [j for j in cases if (j.month, j.day) in ((12, 25), (1, 1), (5, 1)) and j.weekday() < 5]
     assert all(cases[j].disabled for j in noels)
 
 
 def test_pricing_avec_dates_choisies(app):
+    """Trois dates cochées : la première est le strike, les deux autres des fixings de best strike."""
     ouvrir_dates_choisies(app)
     ouvertes = sorted(j for j, c in cases_de_fixing(app).items() if not c.disabled)
-    for jour in (ouvertes[2], ouvertes[10]):
+    for jour in (ouvertes[2], ouvertes[5], ouvertes[10]):
         cases_de_fixing(app)[jour].check().run()
     cliquer_price(app, "form_ac")
-    assert any("best strike 1 mois (2 dates choisies)" in c.value
-               and f"calendrier à partir du" in c.value for c in app.caption)
+    assert any(f"best strike dates choisies jusqu'au {ouvertes[10]:%d/%m/%Y} (3 fixings)" in c.value
+               and f"strike le {ouvertes[2]:%d/%m/%Y}" in c.value for c in app.caption)
     calendrier = next(d.value for d in app.dataframe if "Événement" in d.value.columns)
+    assert calendrier["Date"].iloc[0] == f"{ouvertes[2]:%d/%m/%Y}"
     fixings = calendrier[calendrier["Événement"] == "Fixing best strike"]["Date"].tolist()
-    assert fixings == [f"{ouvertes[2]:%d/%m/%Y}", f"{ouvertes[10]:%d/%m/%Y}"]
+    assert fixings == [f"{ouvertes[5]:%d/%m/%Y}", f"{ouvertes[10]:%d/%m/%Y}"]
     assert any("Euronext Paris (XPAR)" in c.value for c in app.caption)
 
 
 def test_dates_choisies_sans_aucune_date_refuse(app):
     ouvrir_dates_choisies(app)
     cliquer_price(app, "form_ac")
-    assert any("cochez au moins une date" in e.value for e in app.error)
+    assert any("choisissez au moins une date" in e.value for e in app.error)
     assert not app.metric
 
 
@@ -602,3 +614,38 @@ def test_sources_des_donnees_dans_l_encadre_depliable(app):
     tableau = encadre.dataframe[0].value
     assert {"Paramètre", "Valeur", "Source", "Date"} <= set(tableau.columns)
     assert "Yahoo Finance — 1 an de clôtures" in tableau["Source"].tolist()
+
+
+
+# --- Étape 10b : fin du best strike choisie sur un calendrier ------------------------------
+
+def test_fin_du_best_strike_limitee_a_12_mois(app):
+    from datetime import date
+    from pricer.calendars import calendrier_du_ticker
+    from pricer.schedule import ajouter_mois, derniere_date_best_strike
+    app.radio(key="produit").set_value("Autocall").run()
+    app.selectbox(key="ac_best_strike").set_value("Quotidien").run()
+    champ_fin = app.date_input(key="ac_fin_best_strike")
+    assert champ_fin.min == date.today()
+    assert champ_fin.max == derniere_date_best_strike(calendrier_du_ticker("AC.PA")) <= ajouter_mois(date.today(), 12)
+    assert not [d for d in app.date_input if d.key == "ac_strike"]  # le strike est le premier fixing
+
+
+def test_sans_best_strike_date_de_strike_classique(app):
+    app.radio(key="produit").set_value("Autocall").run()
+    assert app.selectbox(key="ac_best_strike").value == "Aucun"
+    assert app.date_input(key="ac_strike") is not None
+    assert not [d for d in app.date_input if d.key == "ac_fin_best_strike"]
+
+
+def test_mensuel_par_defaut_deux_mois_trois_fixings(app):
+    """Fin par défaut : dans 2 mois ; en mensuel, 3 fixings (aujourd'hui, dans 1 mois, dans 2 mois)."""
+    from datetime import date
+    from pricer.calendars import calendrier_du_ticker
+    from pricer.schedule import fixings_best_strike
+    app.radio(key="produit").set_value("Autocall").run()
+    app.selectbox(key="ac_best_strike").set_value("Mensuel").run()
+    fin = app.date_input(key="ac_fin_best_strike").value
+    fixings = fixings_best_strike(fin, "monthly", calendrier_du_ticker("AC.PA"))
+    assert len(fixings) == 3
+    assert any(f"**3 fixing(s)** du {fixings[0]:%d/%m/%Y}" in c.value for c in app.caption)

@@ -215,7 +215,7 @@ Trois changements indépendants, un commit par point, `pytest` vert à chaque fo
 - **Encore en dessous** : le résultat, puis le calendrier en tableau.
 - Adapter les tests de l'app (ils retrouvent les champs par libellé, ça devrait limiter les changements).
 
-### 10b. Best strike : choix de la date de fin sur un calendrier
+### 10b. Best strike : choix de la date de fin sur un calendrier ✅ fait
 
 Remplacer le champ « durée du best strike en mois » par une logique de dates :
 
