@@ -19,6 +19,7 @@ Pricer de produits structurés en Python : formules fermées de Black-Scholes et
 - [x] Spot au dernier cours disponible (différé), avec son horodatage
 - [x] Autocall : période de non-rappel et barrière de rappel dégressive (step-down), avec calendrier de rappel
 - [x] Autocall Athena (coupons « boule de neige » versés au rappel)
+- [x] Effet airbag sur l'autocall (perte calculée depuis la barrière de protection)
 
 ## Application
 
@@ -122,6 +123,14 @@ Pas de coupon périodique : les coupons s'accumulent et ne sont versés **qu'au 
 Même classe que le Phoenix : `Autocall(coupon_type="athena")` (`PhoenixAutocall` reste disponible). Le test clé : sans période de non-rappel, un Athena est **exactement** un Phoenix à mémoire dont la barrière de coupon est égale à la barrière de rappel ; le test le vérifie flux par flux sur les mêmes trajectoires. Avec une période de non-rappel, ce n'est plus vrai : l'Athena ne verse rien pendant cette période.
 
 Exemple sur Accor (5 ans, trimestriel, rappel 100 %, protection 60 %, marge 1 %) : coupon au pair de 18,9 % par an pour l'Athena, contre 10,9 % pour un Phoenix avec barrière de coupon à 70 %. Le coupon de l'Athena est plus élevé parce qu'il n'est versé que si le sous-jacent remonte au-dessus de 100 %.
+
+## Effet airbag
+
+Option des deux autocalls (`airbag=True`) : sous la barrière de protection, la perte se calcule **depuis la barrière** et non depuis 100. Avec une barrière à 60 % et une fin à 45 %, l'investisseur récupère 100 × 45 / 60 = 75 au lieu de 45. Le remboursement devient continu, sans saut à la barrière : plus confortable pour l'investisseur, plus facile à couvrir pour la banque, mais payé par un coupon plus bas.
+
+À maturité, l'investisseur a vendu 100 / (B × S0) puts de strike B × S0, au lieu d'un put de strike S0 et d'une digitale. Le test le vérifie avec la formule fermée de Black-Scholes, dans le cas sans coupon ni rappel.
+
+Exemple sur Accor (Phoenix 5 ans, coupon 70 %, protection 60 %) : coupon au pair de 8,1 % avec airbag contre 10,9 % sans ; le remboursement moyen en cas de perte passe de 38,4 à 63,9.
 
 ## Installation
 

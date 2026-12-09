@@ -13,6 +13,7 @@ import pytest
 from scipy.stats import norm
 
 from pricer.barriers import european_down_and_in_put
+from pricer.black_scholes import bs_price
 from pricer.market import Market
 from pricer.products.autocall import Autocall, PhoenixAutocall, step_down_barriers
 
@@ -319,3 +320,54 @@ def test_alias_phoenix():
 def test_type_de_coupon_inconnu():
     with pytest.raises(ValueError, match="type de coupon"):
         Autocall(coupon_type="eagle")
+
+
+
+# --- Effet airbag (Phoenix et Athena) -------------------------------------------------
+
+def test_airbag_a_la_main():
+    """Fin à 45 %, barrière de protection à 60 % : 100 × 45 / 60 = 75 avec airbag, 45 sans."""
+    trajectoire = (0.9, 0.6, 0.55, 0.45)
+    assert pv(replace(AC, airbag=True), *trajectoire) == pytest.approx(2 + 75)
+    assert pv(AC, *trajectoire) == pytest.approx(2 + 45)
+
+
+def test_airbag_athena_a_la_main():
+    assert pv(replace(ATHENA, airbag=True), 0.9, 0.8, 0.7, 0.45) == pytest.approx(75)
+
+
+def test_airbag_continuite_a_la_barriere():
+    """Avec airbag, plus de saut : remboursement à 60 % ≈ remboursement à 59,99 %."""
+    avec = replace(AC, airbag=True)
+    assert avec.final_redemption(0.5999) == pytest.approx(avec.final_redemption(0.60), abs=0.02)
+    # Sans airbag, le saut est de 40 points
+    assert AC.final_redemption(0.60) - AC.final_redemption(0.5999) == pytest.approx(40, abs=0.02)
+
+
+def test_airbag_au_dessus_de_la_protection_ne_change_rien():
+    perfs = np.array([0.6, 0.8, 1.2])
+    np.testing.assert_array_equal(replace(AC, airbag=True).final_redemption(perfs), AC.final_redemption(perfs))
+
+
+@pytest.mark.parametrize("spread", [0.0, 0.005])
+def test_airbag_formule_fermee(spread):
+    """
+    Coupon nul et jamais rappelé : le produit = zéro-coupon - (100 / (B × S0)) puts de strike B × S0.
+    Les flux de l'émetteur sont actualisés à r + spread ; le put Black-Scholes l'est à r,
+    d'où le facteur e^(-spread × T) pour rester dans la même convention.
+    """
+    mkt = replace(MKT, funding_spread=spread)
+    T, B, S0 = 5, 0.6, mkt.spot
+    produit = PhoenixAutocall(maturity=T, coupon=0.0, autocall_barrier=np.inf, airbag=True)
+    prix_mc, se = produit.price_mc(mkt, n_paths=300_000, seed=42)
+    put = bs_price(S0, B * S0, T, mkt.rate, mkt.div_yield, mkt.vol, "put")
+    exact = 100 * np.exp(-(mkt.rate + spread) * T) - 100 / (B * S0) * put * np.exp(-spread * T)
+    assert abs(prix_mc - exact) < 3 * se
+
+
+def test_airbag_coupon_au_pair_plus_bas():
+    """L'airbag protège mieux l'investisseur : il le paie par un coupon plus bas."""
+    for type_coupon in ("phoenix", "athena"):
+        sans = Autocall(maturity=5, coupon_type=type_coupon)
+        avec = replace(sans, airbag=True)
+        assert avec.fair_coupon(MKT, n_paths=50_000) < sans.fair_coupon(MKT, n_paths=50_000)

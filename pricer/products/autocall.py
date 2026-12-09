@@ -16,6 +16,9 @@ sous-jacent à son niveau initial :
        - perf >= barrière de protection (ex : 60 %) : il récupère 100 ;
        - sinon : il récupère 100 × perf (il subit toute la baisse depuis 100).
      La barrière de protection est européenne : seule la date finale compte.
+     Option « airbag » : sous la barrière, la perte se calcule depuis la barrière
+     et non depuis 100 : 100 × perf / barrière (fin à 45 %, barrière à 60 % -> 75).
+     Le remboursement devient continu : plus de saut à la barrière.
 
 Athena (coupon_type="athena") : pas de coupon périodique. Le coupon n'est versé
 qu'AU MOMENT DU RAPPEL, multiplié par le nombre de périodes écoulées (effet
@@ -64,6 +67,9 @@ class Autocall:
     coupon_type: str = "phoenix"  # "phoenix" (coupon périodique) ou "athena" (coupon au rappel)
     # Athena : barrière du coupon à maturité. None = barrière de rappel de la dernière date.
     final_coupon_barrier: float | None = None
+    # Airbag : sous la protection, remboursement de 100 × perf / barrière au lieu de 100 × perf.
+    # Réservé à la barrière européenne (la seule disponible pour l'instant).
+    airbag: bool = False
 
     def __post_init__(self):
         n = self.maturity * self.observation_frequency
@@ -97,6 +103,17 @@ class Autocall:
         if self.final_coupon_barrier is not None:
             return self.final_coupon_barrier
         return float(np.atleast_1d(self.autocall_barrier)[-1])
+
+    def final_redemption(self, perf):
+        """
+        Remboursement du capital à maturité (hors coupon), si le produit n'a pas été rappelé.
+
+            perf >= protection : 100
+            perf <  protection : 100 × perf (sans airbag) ou 100 × perf / protection (avec airbag)
+        """
+        perf = np.asarray(perf, dtype=float)
+        perte = perf / self.protection_barrier if self.airbag else perf
+        return np.where(perf >= self.protection_barrier, self.notional, self.notional * perte)
 
     # ------------------------------------------------------------------
     # Le cœur du produit : les flux sur chaque trajectoire
@@ -152,8 +169,7 @@ class Autocall:
                 vivant &= ~rappel
             else:
                 # 3. Remboursement à maturité (barrière de protection européenne)
-                remboursement = np.where(perf >= self.protection_barrier,
-                                         self.notional, self.notional * perf)
+                remboursement = self.final_redemption(perf)
                 pv += np.where(vivant, remboursement * df, 0.0)
                 remboursement_final = np.where(vivant, remboursement, np.nan)
                 if athena:

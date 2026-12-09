@@ -14,6 +14,8 @@ Fonctionnement :
 from datetime import date, datetime
 
 import matplotlib.pyplot as plt
+from dataclasses import replace
+
 import numpy as np
 import streamlit as st
 
@@ -462,6 +464,11 @@ if produit == "Autocall":
             barriere_coupon = st.slider("Barrière de coupon (%)", 40, 100, 70, 5, key="ac_coupon") / 100
         protection = st.slider("Barrière de protection (%)", 30, 100, 60, 5, key="ac_prot") / 100
         memoire = True if athena else st.checkbox("Effet mémoire", value=True, key="ac_mem")
+        airbag = st.checkbox(
+            "Effet airbag", value=False, key="ac_airbag",
+            help="Sous la barrière de protection, la perte se calcule depuis la barrière et non depuis 100 : "
+                 "fin à 45 % avec une barrière à 60 % -> remboursement de 100 × 45/60 = 75 au lieu de 45. "
+                 "Plus de saut à la barrière, mais un coupon plus bas.")
         price = st.form_submit_button("Price", type="primary", use_container_width=True)
 
     if price:
@@ -471,7 +478,7 @@ if produit == "Autocall":
         barriere_rappel = rappel if step_down == 0 else step_down_barriers(dates, rappel, step_down / 100)
         ac = Autocall(maturity=maturite, observation_frequency=frequence_par_an,
                       autocall_barrier=barriere_rappel, protection_barrier=protection,
-                      no_call_periods=int(non_rappel), coupon_type=type_ac.lower(), memory=memoire,
+                      no_call_periods=int(non_rappel), coupon_type=type_ac.lower(), memory=memoire, airbag=airbag,
                       **({"final_coupon_barrier": barriere_coupon} if athena else {"coupon_barrier": barriere_coupon}))
         niveaux = ac.autocall_levels()
         dates_rappel = dates[:-1][np.isfinite(niveaux[:-1])]  # dates où le rappel est possible
@@ -480,7 +487,7 @@ if produit == "Autocall":
         greeks = ac.greeks(marche, n_paths=N_PATHS)
         stats = ac.risk_stats(marche, n_paths=N_PATHS)
         perfs = np.linspace(0.2, 1.5, 400)
-        remboursement = np.where(perfs >= protection, 100.0, 100.0 * perfs)
+        remboursement = ac.final_redemption(perfs)
         # À maturité : Phoenix = dernier coupon ; Athena = tous les coupons accumulés (n périodes)
         nb_coupons_final = len(dates) if athena else 1
         dernier_coupon = np.where(perfs >= barriere_coupon,
@@ -508,7 +515,10 @@ if produit == "Autocall":
             ],
             "graphique": payoff_chart(
                 perfs, [(remboursement + dernier_coupon,
-                         "Remboursement + coupons accumulés" if athena else "Remboursement + dernier coupon", "-")],
+                         "Remboursement + coupons accumulés" if athena else "Remboursement + dernier coupon", "-")]
+                # Avec airbag, on montre aussi le remboursement sans airbag pour comparer
+                + ([(replace(ac, airbag=False).final_redemption(perfs) + dernier_coupon, "Sans airbag", "--")]
+                   if airbag else []),
                 [(protection, "protection"), (barriere_coupon, "coupon final" if athena else "coupon")],
                 "À maturité, si le produit n'a pas été rappelé"
                 + ("" if athena else " (hors coupons mémorisés)")),

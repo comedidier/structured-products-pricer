@@ -221,3 +221,13 @@ def test_autocall_athena(app):
     # Retour au Phoenix : son résultat est toujours là
     app.radio(key="ac_type").set_value("Phoenix").run()
     assert en_nombre(metrique(app, "Coupon au pair")) == coupon_phoenix
+
+
+
+def test_autocall_airbag(app):
+    """L'airbag se coche dans le formulaire et fait baisser le coupon au pair."""
+    cliquer_price(app, "form_ac")
+    coupon_sans = en_nombre(metrique(app, "Coupon au pair"))
+    app.checkbox(key="ac_airbag").check()
+    cliquer_price(app, "form_ac")
+    assert en_nombre(metrique(app, "Coupon au pair")) < coupon_sans

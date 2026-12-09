@@ -49,7 +49,7 @@ Les étapes sont classées de la plus simple à la plus avancée.
 - Avec une période de non-rappel, l'équivalence ne tient plus : l'Athena ne verse rien pendant le non-rappel.
 - Tests à la main : rappel à la 3e date → 100 + 3 coupons ; jamais rappelé et fin à 65 % avec protection 60 % → 100 sans coupon.
 
-### Étape 4 bis : effet airbag (Athena et Phoenix)
+### Étape 4 bis : effet airbag (Athena et Phoenix) ✅ fait
 
 **Définition** : sous la barrière de protection, la perte n'est plus calculée depuis 100, mais **depuis la barrière**.
 - Sans airbag (barrière à 60 %, fin à 45 %) : remboursement de 45.
@@ -66,6 +66,7 @@ Les étapes sont classées de la plus simple à la plus avancée.
 ## Étape 5 : barrière de protection quotidienne ou européenne (autocall)
 
 - Nouveau paramètre `protection_barrier_type: "european" | "daily"` (la reverse convertible le gère déjà).
+- Refuser `airbag=True` avec une barrière quotidienne, avec un message clair, et le tester (reporté de l'étape 4 bis : le paramètre n'existait pas encore).
 - Barrière quotidienne : elle est activée si **une clôture quotidienne** depuis le strike est passée sous la barrière. À maturité, si le produit n'a pas été rappelé :
   - barrière activée **et** perf finale < 100 % : remboursement de 100 × perf ;
   - sinon : 100.
