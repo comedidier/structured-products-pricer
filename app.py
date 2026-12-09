@@ -24,16 +24,16 @@ from pricer import Market, CapitalProtectedNote, BarrierReverseConvertible
 from pricer import market_data
 from pricer.black_scholes import bs_greeks
 from pricer.products.autocall import Autocall, step_down_barriers
-from pricer.calendars import calendrier_du_ticker
+from pricer.calendars import WEEKENDS, calendrier_du_ticker
 from pricer.schedule import (ajouter_mois, calendrier_autocall, date_ancrage, delai_ancrage, derniere_date_best_strike,
                              en_annees, en_csv, en_excel, fixings_best_strike, parametres_best_strike)
 
 N_PATHS = 50_000  # trajectoires Monte Carlo (compromis précision / vitesse)
 SPREAD_DEFAUT_BP = 50
 MARGE_DEFAUT = 1.0  # en %
-# Valeurs de secours si Yahoo Finance ne répond pas
-MARCHE_SECOURS = {"spot": 100.0, "vol": 0.20, "div_yield": 0.0, "dividendes_12m": 0.0, "date": None,
-                  "devise": "EUR", "devise_cotation": "EUR"}
+# Sans sous-jacent (ou si Yahoo Finance ne répond pas) : aucune donnée, les champs de marché restent vides.
+# Pas de valeurs de secours inventées : l'utilisateur choisit une action ou saisit les données à la main.
+ACTION_VIDE = {"spot": None, "vol": None, "div_yield": None, "dividendes_12m": None, "date": None}
 
 st.set_page_config(page_title="Pricer de produits structurés", layout="wide")
 
@@ -42,7 +42,9 @@ st.set_page_config(page_title="Pricer de produits structurés", layout="wide")
 # Petites fonctions d'affichage
 # ----------------------------------------------------------------------
 def pct(x, decimales=2):
-    """0.0615 -> '6,15 %'"""
+    """0.0615 -> '6,15 %' (et '—' si la valeur n'existe pas)"""
+    if x is None:
+        return "—"
     return f"{100 * x:.{decimales}f} %".replace(".", ",")
 
 
@@ -127,30 +129,40 @@ bandeau = st.container(border=True)  # tout le bandeau, y compris les messages d
 c_recherche, c_resultats, c_devise = bandeau.columns([2, 3, 2])
 requete = c_recherche.text_input("Sous-jacent", placeholder="rechercher : accor, apple, TTE, Nestlé...",
                                  key="requete", help="Nom de la société ou ticker Yahoo Finance.")
-if not requete.strip():
-    st.info("Tapez le nom ou le ticker d'une action dans la barre de recherche (ex : accor, apple, TTE, Nestlé).")
-    st.stop()  # rien d'autre à afficher tant qu'aucun sous-jacent n'est choisi
-try:
-    resultats = recherche(requete.strip())
-except Exception as erreur:
-    bandeau.error(f"Recherche Yahoo Finance indisponible ({erreur}).")
-    st.stop()
-if not resultats:
-    bandeau.warning(f"Aucune action trouvée pour « {requete} ».")
-    st.stop()
-choix = c_resultats.selectbox("Résultats", resultats, format_func=market_data.result_label, key="choix_sous_jacent",
+# La page entière s'affiche toujours, même sans sous-jacent : les champs de marché sont alors vides.
+resultats = []
+if requete.strip():
+    try:
+        resultats = recherche(requete.strip())
+    except Exception as erreur:
+        bandeau.error(f"Recherche Yahoo Finance indisponible ({erreur}). Saisissez les données à la main.")
+    else:
+        if not resultats:
+            bandeau.warning(f"Aucune action trouvée pour « {requete} ».")
+# Sans résultat, un menu vide et grisé, sous une AUTRE clé : sinon Streamlit garderait en mémoire
+# la valeur « aucun » et ne sélectionnerait pas le premier résultat de la recherche suivante.
+choix = c_resultats.selectbox("Résultats", resultats, format_func=market_data.result_label,
+                              key="choix_sous_jacent" if resultats else "choix_sous_jacent_vide",
+                              disabled=not resultats, placeholder="aucun sous-jacent",
                               help="Actions uniquement (ni ETF, ni indices, ni futures).")
-nom, ticker, devise_attendue = choix["nom"], choix["ticker"], choix["devise"]
-place = choix.get("place") or "—"
+sous_jacent_choisi = choix is not None
+if sous_jacent_choisi:
+    nom, ticker, devise_attendue = choix["nom"], choix["ticker"], choix["devise"]
+    place = choix.get("place") or "—"
+else:
+    nom, ticker, devise_attendue, place = None, None, "EUR", "—"
 
-try:
-    action = donnees_action(ticker)
-    source_action = "Yahoo Finance"
-except Exception as erreur:
-    action = MARCHE_SECOURS | {"devise": devise_attendue, "devise_cotation": devise_attendue}
-    source_action = "valeur de secours, à saisir à la main"
-    bandeau.error(f"Données Yahoo Finance indisponibles pour {ticker} ({erreur}). "
-                  "Valeurs de secours utilisées : saisissez-les dans le bandeau.")
+action = ACTION_VIDE | {"devise": devise_attendue, "devise_cotation": devise_attendue}
+source_action = "—"
+if sous_jacent_choisi:
+    try:
+        action = donnees_action(ticker)
+        source_action = "Yahoo Finance"
+    except Exception as erreur:
+        source_action = "indisponible, à saisir à la main"
+        bandeau.error(f"Données Yahoo Finance indisponibles pour {ticker} ({erreur}). "
+                      "Saisissez spot, vol et dividende à la main dans le bandeau.")
+donnees_ok = action["spot"] is not None  # données de marché téléchargées
 
 devise = action.get("devise") or devise_attendue
 
@@ -184,7 +196,7 @@ if quanto:
     try:
         parametres_quanto = donnees_quanto(ticker, devise, devise_produit) | {"source": "Yahoo Finance"}
     except Exception as erreur:
-        parametres_quanto = {"rho": 0.0, "vol_fx": 0.0, "jours": 0, "paire": market_data.fx_ticker(devise, devise_produit),
+        parametres_quanto = {"rho": None, "vol_fx": None, "jours": 0, "paire": market_data.fx_ticker(devise, devise_produit),
                              "date": None, "source": "indisponible, à saisir"}
         bandeau.warning(f"Historique du change indisponible ({erreur}) : saisissez ρ et la vol du change.")
 
@@ -225,6 +237,13 @@ def afficher_sources():
                  f"{pq['paire']} ({devise_produit}/{devise}), {pq['jours']} j", date_q),
                 ("Vol du change", pct(pq["vol_fx"]), f"{pq['paire']}, 1 an", date_q),
             ]
+        if not sous_jacent_choisi:
+            # Pas d'action : seule la courbe de taux est téléchargée
+            st.caption("Aucun sous-jacent choisi : spot, vol et dividende sont à saisir, ou recherchez une action.")
+            st.dataframe({"Paramètre": [l[0] for l in lignes_taux], "Valeur": [l[1] for l in lignes_taux],
+                          "Source": [l[2] for l in lignes_taux], "Date": [l[3] for l in lignes_taux]},
+                         hide_index=True, use_container_width=True)
+            return
         # Spot : dernier cours différé si Yahoo le fournit, sinon dernière clôture
         cloture = action.get("cloture", action["spot"])
         if action.get("source_spot") == "dernier cours":
@@ -298,19 +317,27 @@ def saisie_marche():
     cours, ou date de clôture) : quand on change de sous-jacent ou que les données sont
     rafraîchies, les champs repartent des nouvelles valeurs.
     """
-    version = f"{ticker}_{action.get('heure_spot') or action.get('date') or 'secours'}"
+    version = f"{ticker}_{action.get('heure_spot') or action.get('date') or 'vide'}"
+
+    def arrondi(x, facteur=1):
+        """Valeur pré-remplie, ou None (champ vide) sans données."""
+        return None if x is None else round(facteur * x, 2)
+
     a_une_courbe = courbes.get(devise_produit) is not None
     c1, c2, c3, c4, c5, c6 = st.columns(6)
-    spot = c1.number_input(f"Spot ({devise})", min_value=0.01, value=round(action["spot"], 2),
+    spot = c1.number_input(f"Spot ({devise})", min_value=0.01, value=arrondi(action["spot"]), placeholder="à saisir",
                            help="Pré-rempli avec le dernier cours différé (ou la dernière clôture).",
                            key=f"mkt_spot_{version}")
     if action.get("source_spot") == "dernier cours":
         c1.caption(f"Dernier cours (différé) : {horodatage_fr(action.get('heure_spot'))}")
+    elif action.get("date"):
+        c1.caption(f"Clôture du {date_fr(action['date'])}")
     else:
-        c1.caption(f"Clôture du {date_fr(action['date'])}" if action.get("date") else "Valeur de secours")
-    vol = c2.number_input("Vol historique (%)", 1.0, 150.0, round(100 * action["vol"], 2), 0.5,
+        c1.caption("Pas de données : à saisir" if sous_jacent_choisi else "Aucun sous-jacent")
+    vol = c2.number_input("Vol historique (%)", 1.0, 150.0, arrondi(action["vol"], 100), 0.5, placeholder="à saisir",
                           key=f"mkt_vol_{version}", help="Écart-type des rendements quotidiens sur un an × √252.")
-    div = c3.number_input("Dividende continu (%)", 0.0, 20.0, round(100 * action["div_yield"], 2), 0.1,
+    div = c3.number_input("Dividende continu (%)", 0.0, 20.0, arrondi(action["div_yield"], 100), 0.1,
+                          placeholder="à saisir",
                           key=f"mkt_div_{version}", help="Dividendes des 12 derniers mois / spot, en taux continu.")
     taux = c4.number_input(f"Taux {devise_produit} (%)", -2.0, 15.0, value=None, step=0.1, key="mkt_taux",
                            placeholder="courbe" if a_une_courbe else "à saisir",
@@ -321,7 +348,7 @@ def saisie_marche():
                              help="Les flux payés par l'émetteur sont actualisés à taux + spread.")
     marge = c6.number_input("Marge (%)", 0.0, 5.0, MARGE_DEFAUT, 0.1, key="mkt_marge",
                             help="Le produit est structuré pour valoir 100 × (1 − marge).")
-    saisie = {"spot": spot, "vol": vol / 100, "div": div / 100,
+    saisie = {"spot": spot, "vol": None if vol is None else vol / 100, "div": None if div is None else div / 100,
               "taux": None if taux is None else taux / 100, "spread": spread / 10_000, "marge": marge / 100}
     if quanto:
         c7, c8, c9, c10 = st.columns([1, 1, 1, 3])
@@ -329,16 +356,19 @@ def saisie_marche():
         taux_sj = c7.number_input(f"Taux {devise} (%)", -2.0, 15.0, value=None, step=0.1, key="mkt_taux_sj",
                                   placeholder="courbe" if courbe_sj else "à saisir",
                                   help=f"Quanto : taux sans risque {devise}, qui entre dans le drift du sous-jacent.")
-        rho = c8.number_input("Corrélation ρ", -1.0, 1.0, round(parametres_quanto["rho"], 2), 0.05,
+        rho = c8.number_input("Corrélation ρ", -1.0, 1.0, arrondi(parametres_quanto["rho"]), 0.05,
+                              placeholder="à saisir",
                               key=f"mkt_rho_{ticker}_{parametres_quanto['date']}",
                               help=f"Quanto : corrélation entre l'action et {parametres_quanto['paire']} "
                                    f"({devise_produit} par {devise}).")
-        vol_fx = c9.number_input("Vol du change (%)", 0.0, 50.0, round(100 * parametres_quanto["vol_fx"], 2), 0.5,
+        vol_fx = c9.number_input("Vol du change (%)", 0.0, 50.0, arrondi(parametres_quanto["vol_fx"], 100), 0.5,
+                                 placeholder="à saisir",
                                  key=f"mkt_volfx_{ticker}_{parametres_quanto['date']}",
                                  help=f"Quanto : volatilité historique de {parametres_quanto['paire']} sur un an.")
         c10.caption(f"**Quanto** : performance calculée en {devise}, payée en {devise_produit} sans conversion. "
                     f"Drift du sous-jacent : r({devise}) − q − ρ·σ·σ_FX.")
-        saisie |= {"taux_sj": None if taux_sj is None else taux_sj / 100, "rho": rho, "vol_fx": vol_fx / 100}
+        saisie |= {"taux_sj": None if taux_sj is None else taux_sj / 100, "rho": rho,
+                   "vol_fx": None if vol_fx is None else vol_fx / 100}
     return saisie
 
 
@@ -348,6 +378,16 @@ def construire_marche(saisie, maturite):
     Quanto : le dividende est remplacé par le dividende « quanto-ajusté » (voir market_data.quanto_div_yield),
     pour que les formules habituelles donnent le bon drift et la bonne actualisation.
     """
+    manquants = [libelle for cle, libelle in [("spot", "spot"), ("vol", "vol"), ("div", "dividende"),
+                                               ("rho", "corrélation ρ"), ("vol_fx", "vol du change")]
+                 if cle in saisie and saisie[cle] is None]
+    if manquants:
+        with zone_resultat:
+            st.error(("**Choisissez un sous-jacent** dans le bandeau, ou saisissez à la main : "
+                      if not sous_jacent_choisi else "**Données manquantes**, à saisir dans le bandeau : ")
+                     + ", ".join(manquants) + ".")
+        st.stop()
+
     def taux_ou_saisie(valeur_saisie, devise_taux):
         if valeur_saisie is not None:
             return valeur_saisie, "saisie manuelle"
@@ -460,7 +500,7 @@ def afficher_calendrier(tableau, cle, bourse=None):
 
 
 def entete_resultat(marche, source_taux, marge, methode):
-    return {"sous_jacent": f"{nom} ({ticker})", "heure": datetime.now().strftime("%d/%m/%Y à %H:%M:%S"),
+    return {"sous_jacent": f"{nom} ({ticker})" if sous_jacent_choisi else "données saisies à la main", "heure": datetime.now().strftime("%d/%m/%Y à %H:%M:%S"),
             "marche": marche, "source_taux": source_taux, "marge": marge, "methode": methode}
 
 
@@ -468,8 +508,12 @@ with bandeau:
     # Ligne 2 : identité du sous-jacent ; ligne 3 : données de marché modifiables ; puis les sources
     cotation = (f" (cotée en {action['devise_cotation']})"
                 if action.get("devise_cotation", devise) != devise else "")
-    st.markdown(f"**{nom}** · `{ticker}` · {place} · {devise}{cotation} — produit en {devise_produit}"
-                + (" (quanto)" if quanto else "") + f", nominal 100 {devise_produit}, probabilités risque-neutres")
+    if sous_jacent_choisi:
+        st.markdown(f"**{nom}** · `{ticker}` · {place} · {devise}{cotation} — produit en {devise_produit}"
+                    + (" (quanto)" if quanto else "") + f", nominal 100 {devise_produit}, probabilités risque-neutres")
+    else:
+        st.markdown(f"**Aucun sous-jacent** — recherchez une action ci-dessus, ou saisissez spot, vol et dividende "
+                    f"à la main. Produit en {devise_produit}, nominal 100, probabilités risque-neutres.")
     saisie = saisie_marche()
     sans_courbe = [d for d in dict.fromkeys([devise_produit, devise]) if courbes.get(d) is None
                    and (d == devise_produit or quanto)]
@@ -489,6 +533,15 @@ with bandeau:
 # Un sélecteur plutôt que des onglets (st.tabs) : les onglets reviennent au premier
 # à chaque clic sur « Price », alors que le sélecteur garde le produit choisi.
 PRODUITS = ["Note à capital garanti", "Reverse convertible", "Autocall"]
+AIDE_PRICE = "Choisissez d'abord un sous-jacent dans le bandeau, ou remplissez spot, vol et dividende à la main."
+
+
+def bouton_price():
+    """Bouton « Price » du formulaire ; sans données de marché, il dit quoi faire avant de cliquer."""
+    if not donnees_ok:
+        st.caption(f"⚠️ {AIDE_PRICE}")
+    return st.form_submit_button("Price", type="primary", use_container_width=True,
+                                 help=None if donnees_ok else AIDE_PRICE)
 produit = st.radio("Produit", PRODUITS, horizontal=True, key="produit")
 
 
@@ -541,7 +594,7 @@ if produit == "Note à capital garanti":
                 memoire = k5.checkbox("Effet mémoire", value=False, key="cpn_memoire",
                                       help="Un coupon versé rattrape les coupons conditionnels manqués. "
                                            "Pricé par Monte Carlo (le flux dépend du chemin).")
-        price = st.form_submit_button("Price", type="primary", use_container_width=True)
+        price = bouton_price()
     zone_resultat = st.container()  # résultat (ou message d'erreur), sous le formulaire
 
     if price:
@@ -633,7 +686,7 @@ if produit == "Reverse convertible":
         barriere = c2.slider("Barrière (% du niveau initial)", 40, 95, 60, key="brc_bar") / 100
         type_barriere = c3.radio("Observation de la barrière", ["Quotidienne", "À maturité"],
                                  horizontal=True, key="brc_type")
-        price = st.form_submit_button("Price", type="primary", use_container_width=True)
+        price = bouton_price()
     zone_resultat = st.container()  # résultat (ou message d'erreur), sous le formulaire
 
     if price:
@@ -703,7 +756,7 @@ if produit == "Autocall":
 
     # Strike, aussi HORS du formulaire : le calendrier des dates choisies dépend de la date de strike
     # et du mode de best strike, et doit s'afficher tout de suite.
-    calendrier_bourse = calendrier_du_ticker(ticker)
+    calendrier_bourse = calendrier_du_ticker(ticker) if sous_jacent_choisi else WEEKENDS
     with c_strike, st.container(border=True):
         st.markdown("**Strike**")
         c5, c6, c7 = st.columns(3)
@@ -768,7 +821,7 @@ if produit == "Autocall":
             help="À maturité (européenne) : seul le niveau final compte. Quotidienne : la barrière est activée "
                  "si une seule clôture passe dessous ; une fin à 80 % peut alors faire perdre de l'argent.")
         memoire = True if athena else k4.checkbox("Effet mémoire", value=True, key="ac_mem")
-        price = st.form_submit_button("Price", type="primary", use_container_width=True)
+        price = bouton_price()
     zone_resultat = st.container()  # résultat (ou message d'erreur), sous le formulaire
 
     quotidienne = price and type_protection == "Quotidienne"

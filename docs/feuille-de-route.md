@@ -251,3 +251,84 @@ Ajouter des coupons à la note, sur un échéancier de fréquence choisie (annue
 - plus de coupons garantis → participation au pair plus basse ;
 - barrière conditionnelle plus haute → coupon au pair plus élevé ;
 - au pair, le prix vaut bien 100 × (1 − marge).
+
+---
+
+## Étape 11 : page d'accueil complète et interface compacte
+
+### 11a. Tout est visible dès l'arrivée, champs vides sans sous-jacent ✅ fait
+
+- En arrivant sur le pricer, on voit **toute la page** : bandeau sous-jacent et données de marché, choix du produit, paramètres, bouton Price.
+- **Tant qu'aucun sous-jacent n'est choisi**, les champs de marché (spot, vol, dividende, taux…) sont **vides** (`value=None`), sans valeurs de secours inventées. Le bouton Price indique qu'il faut choisir un sous-jacent, ou remplir les champs à la main.
+- Les paramètres du produit (barrières, maturité, coupon…) gardent leurs valeurs par défaut.
+- Tests : l'app démarre sans sous-jacent, sans erreur, avec des champs de marché vides et aucun calcul lancé ; après le choix d'un sous-jacent, les champs se remplissent.
+
+### 11b. Interface plus compacte
+
+- **Objectif : tout ce qui précède le bouton Price tient sur un seul écran**, celui d'un MacBook Air 13 pouces (fenêtre de navigateur d'environ 1440 × 800 pixels).
+- Réduire la taille des polices, des marges et des espacements (petit bloc CSS injecté avec `st.markdown(..., unsafe_allow_html=True)`), utiliser des libellés courts et mettre les explications en infobulle.
+- **Réduire surtout la partie résultat** : remplacer les grosses métriques (`st.metric`) par un petit tableau ou une grille compacte.
+- **Réduire le graphique du payoff** (environ deux fois plus petit), placé à côté du résultat plutôt qu'en dessous.
+- **Le calendrier en bas garde sa taille actuelle.**
+- Vérification : faire une capture d'écran à 1440 × 800 et vérifier que le bouton Price est visible sans faire défiler la page.
+
+---
+
+## Étape 12 : lien public (Streamlit Community Cloud)
+
+Objectif : une adresse du type `https://structured-products-pricer.streamlit.app` accessible à tous.
+
+- **Préparer le repo** : `requirements.txt` déjà figé, version de Python choisie dans les réglages de déploiement (3.13, comme en local), fichier `.streamlit/config.toml` si besoin (thème, etc.).
+- **Le déploiement se fait par Côme** sur share.streamlit.io, connecté avec son compte GitHub : choisir le repo, la branche `main` et le fichier `app.py`. Claude Code prépare tout et guide pas à pas, mais ne se connecte pas à sa place.
+- Ensuite, **chaque `git push` met l'app en ligne à jour automatiquement**.
+- **Points à vérifier une fois en ligne** :
+  - **Yahoo Finance bloque parfois les serveurs partagés** (erreurs « Too Many Requests »). L'app doit alors afficher un message clair et laisser saisir les données à la main. Le cache d'une heure limite les appels.
+  - Les API de la BCE et du Trésor américain doivent répondre depuis le serveur.
+  - La mémoire est limitée (environ 1 Go) : vérifier un autocall à barrière quotidienne et, plus tard, un worst-of de 3 actions.
+  - L'app se met en veille après quelques jours sans visite : le premier visiteur doit cliquer pour la réveiller.
+- Ajouter le lien en haut du README.
+
+---
+
+## Étape 13 : paniers, worst-of et best-of (3 actions maximum)
+
+### Les trois façons de combiner les performances
+
+Pour chaque sous-jacent i, la performance est Pᵢ = Sᵢ / Sᵢ₀. La performance du panier vaut :
+- **worst-of** : la plus mauvaise, min(Pᵢ). C'est le format le plus vendu, avec des coupons plus élevés ;
+- **best-of** : la meilleure, max(Pᵢ) ;
+- **panier pondéré** : Σ wᵢ Pᵢ, avec des poids qui somment à 1 (équipondéré par défaut).
+
+Avec un seul sous-jacent, on retrouve exactement le produit actuel.
+
+### Modèle
+
+- Chaque action suit son propre GBM (spot, vol, dividende), avec des **chocs corrélés** : on tire des normales indépendantes Z et on les multiplie par la **décomposition de Cholesky** de la matrice de corrélation (Z_corr = Z Lᵀ).
+- **Corrélation** : estimée sur un an de rendements log quotidiens, sur les **dates communes** aux places de cotation. Elle reste modifiable à la main ; refuser une matrice qui n'est pas définie positive, avec un message clair.
+- **Devises (v1)** : tous les sous-jacents doivent être dans la devise du produit, sinon un message explique que ce n'est pas encore géré. Les paniers multi-devises et quanto viendront plus tard.
+- Monte Carlo pour tous les produits sur panier, y compris la note à capital garanti (la formule fermée ne sert que pour une action seule).
+
+### Application aux produits
+
+- Autocall (Phoenix et Athena), reverse convertible et note à capital garanti : toutes les règles (rappel, coupon, protection, airbag, mémoire…) s'appliquent à la **performance du panier**.
+- **Remboursement sous la protection** : 100 × performance du panier (pour un worst-of : la performance de la plus mauvaise action).
+- **Barrière quotidienne** : on regarde chaque jour la performance du panier (pour un worst-of : chaque jour, la plus mauvaise des actions).
+- **Best strike** : chaque action a son propre niveau de référence, égal à son plus bas sur les fixings.
+- **Calendrier** : une date n'est retenue que si **toutes** les places concernées sont ouvertes ; sinon, on passe au jour suivant où elles le sont toutes.
+
+### Interface
+
+- Jusqu'à **3 barres de recherche** pour les sous-jacents, et le choix du type : worst-of, best-of ou panier pondéré (avec les poids).
+- Un petit tableau avec les données de marché de chaque action, et la **matrice de corrélation** modifiable.
+- Dans le résultat : delta et vega **par action**, et la **sensibilité à la corrélation** (variation du prix si toutes les corrélations augmentent de 10 points).
+
+### Tests
+
+- **Un seul sous-jacent** → exactement le produit actuel, sur les mêmes tirages.
+- **Deux actions identiques avec une corrélation de 1** → worst-of = best-of = panier = action seule.
+- **Coupon au pair** : worst-of > action seule > best-of.
+- **Corrélation** : le coupon au pair d'un worst-of **baisse quand la corrélation monte**. L'investisseur d'un worst-of est « long corrélation » : quand les actions bougent ensemble, il y a moins de chances qu'une seule s'effondre.
+- **Simulation** : la corrélation empirique des rendements simulés est proche de la matrice donnée ; chaque action respecte E[Sᵢ(T)] = Sᵢ₀ e^((r − qᵢ)T).
+- **Cholesky** : une matrice non définie positive est refusée.
+- **Calendrier** : un jour férié à Paris mais pas à New York est sauté pour un panier mixte.
+- Mémoire et temps : un worst-of de 3 actions, à barrière quotidienne sur 5 ans, reste sous quelques secondes avec 50 000 trajectoires (simulation par paquets).

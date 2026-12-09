@@ -136,7 +136,10 @@ def test_calendrier_de_l_autocall_en_tableau(app):
 
 
 def test_app_fonctionne_sans_internet(monkeypatch):
-    """Si Yahoo et la BCE ne répondent pas : valeurs de secours, et l'app ne plante pas."""
+    """
+    Si Yahoo et la BCE ne répondent pas : l'app ne plante pas, les champs de marché restent vides
+    (pas de valeurs inventées) et le pricing marche une fois spot, vol et dividende saisis à la main.
+    """
     def erreur(*args, **kwargs):
         raise OSError("pas de réseau")
     monkeypatch.setattr(market_data, "fetch_equity_data", erreur)
@@ -149,6 +152,13 @@ def test_app_fonctionne_sans_internet(monkeypatch):
     at.text_input(key="requete").input("accor").run()
     assert not at.exception
     assert any("indisponible" in e.value for e in at.error)
+    assert champ(at, "Spot").value is None
+    cliquer_price(at, "form_cpn")
+    assert any("Données manquantes" in e.value and "spot, vol, dividende" in e.value for e in at.error)
+    assert not at.metric
+    champ(at, "Spot").set_value(50.0)
+    champ(at, "Vol").set_value(25.0)
+    champ(at, "Dividende").set_value(2.0).run()
     cliquer_price(at, "form_cpn")
     assert metrique(at, "Participation au pair")
 
@@ -172,7 +182,7 @@ def test_recherche_d_un_sous_jacent(app, monkeypatch):
                         lambda ticker: dict(ACTION_FICTIVE, spot=1.08, devise="GBP", devise_cotation="GBp"))
     app.text_input(key="requete").input("").run()
     assert not app.exception
-    assert "Tapez" in app.info[0].value  # rien de choisi tant que la recherche est vide
+    assert any("**Aucun sous-jacent**" in m.value for m in app.markdown)  # recherche vide : rien de choisi
 
     app.text_input(key="requete").input("vodafone").run()
     assert not app.exception
@@ -426,14 +436,23 @@ def test_champs_mis_a_jour_quand_les_donnees_changent(app, monkeypatch):
 
 # --- Étape 9a : interface ---------------------------------------------------------------
 
-def test_page_vide_sans_recherche(donnees_fictives):
-    """Une seule barre de recherche, plus de favoris : rien n'est pricé tant qu'aucune action n'est choisie."""
+def test_page_complete_sans_recherche(donnees_fictives):
+    """
+    Étape 11a : dès l'arrivée, toute la page est visible (bandeau, produit, paramètres, Price), sans erreur,
+    avec des champs de marché vides et aucun calcul lancé.
+    """
     at = AppTest.from_file(APP, default_timeout=120).run()
-    assert not at.exception
-    assert not at.radio  # plus de choix « Favoris CAC 40 / Recherche », ni de formulaire
-    assert "Tapez" in at.info[0].value
-    assert not at.dataframe
-
+    assert not at.exception and not at.error
+    assert at.radio(key="produit").value == "Note à capital garanti"
+    assert at.slider(key="cpn_mat").value == 5  # paramètres du produit : valeurs par défaut
+    assert [b.label for b in at.button] == ["Price"]
+    marche = {n.label: n.value for n in at.number_input if n.key.startswith("mkt_")}
+    assert marche["Spot (EUR)"] is None and marche["Vol historique (%)"] is None
+    assert marche["Dividende continu (%)"] is None and marche["Taux EUR (%)"] is None
+    assert marche["Spread émetteur (bp)"] == 50 and marche["Marge (%)"] == 1.0  # paramètres de structuration
+    assert not at.metric
+    assert any("**Aucun sous-jacent**" in m.value for m in at.markdown)
+    assert any("Choisissez d'abord un sous-jacent" in c.value for c in at.caption)  # le bouton dit quoi faire
 
 def test_sous_jacent_en_tete_des_donnees_de_marche(app):
     tableau = app.dataframe[0].value
@@ -716,3 +735,43 @@ def test_trop_de_coupons_garantis_refuse(app):
     cliquer_price(app, "form_cpn")
     assert any("entre 0 et 5" in e.value for e in app.error)
     assert not app.metric
+
+
+
+# --- Étape 11a : page complète dès l'arrivée ----------------------------------------------
+
+def test_tous_les_produits_visibles_sans_sous_jacent(donnees_fictives):
+    at = AppTest.from_file(APP, default_timeout=120).run()
+    for produit, cle in [("Reverse convertible", "brc_bar"), ("Autocall", "ac_rappel")]:
+        at.radio(key="produit").set_value(produit).run()
+        assert not at.exception and not at.error
+        assert at.slider(key=cle) is not None
+        assert [b.label for b in at.button] == ["Price"]
+
+
+def test_price_sans_sous_jacent_dit_quoi_faire(donnees_fictives):
+    at = AppTest.from_file(APP, default_timeout=120).run()
+    cliquer_price(at, "form_cpn")
+    assert any("Choisissez un sous-jacent" in e.value for e in at.error)
+    assert not at.metric
+
+
+def test_pricing_avec_donnees_saisies_a_la_main(donnees_fictives):
+    """Sans sous-jacent, on peut pricer en remplissant spot, vol et dividende (taux : courbe EUR)."""
+    at = AppTest.from_file(APP, default_timeout=120).run()
+    champ(at, "Spot").set_value(100.0)
+    champ(at, "Vol").set_value(20.0)
+    champ(at, "Dividende").set_value(1.0).run()
+    cliquer_price(at, "form_cpn")
+    assert not at.error
+    assert 0 < en_nombre(metrique(at, "Participation au pair")) < 2
+    assert any("données saisies à la main" in h.value for h in at.subheader)
+
+
+def test_les_champs_se_remplissent_apres_le_choix(donnees_fictives):
+    at = AppTest.from_file(APP, default_timeout=120).run()
+    assert champ(at, "Spot").value is None
+    at.text_input(key="requete").input("accor").run()
+    assert champ(at, "Spot").value == 50.0
+    assert champ(at, "Vol").value == 25.0
+    assert champ(at, "Dividende").value == 2.0

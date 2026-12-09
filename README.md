@@ -31,7 +31,7 @@ Pricer de produits structurés en Python : formules fermées de Black-Scholes et
 
 ## Application
 
-L'application Streamlit fonctionne comme un pricer de desk, sur une seule page lue de haut en bas (pas de barre latérale) :
+L'application Streamlit fonctionne comme un pricer de desk, sur une seule page lue de haut en bas (pas de barre latérale). Toute la page est visible dès l'arrivée ; tant qu'aucun sous-jacent n'est choisi, les champs de marché sont vides (pas de valeurs inventées) : on choisit une action, ou on les remplit à la main.
 
 1. **le bandeau du haut** : on recherche le sous-jacent par nom ou ticker (« accor », « apple », « TTE », « Nestlé ») ; chaque résultat affiche son ticker, sa place de cotation et sa devise. En dessous, ses données de marché, téléchargées automatiquement et modifiables : spot (avec l'heure du dernier cours), vol, dividende, taux, spread de l'émetteur, marge, et les paramètres quanto si besoin. Elles servent aux trois produits. Les sources et les dates sont dans l'encadré dépliable « Sources des données » ;
 2. **le produit** : on le choisit et on règle ses paramètres ;
