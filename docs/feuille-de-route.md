@@ -77,7 +77,7 @@ Les étapes sont classées de la plus simple à la plus avancée.
   - avec une barrière de protection à 0, les deux sont égaux ;
   - coupon au pair plus élevé en quotidien.
 
-## Étape 6 : date de strike dans le futur et best strike
+## Étape 6 : date de strike dans le futur et best strike ✅ fait
 
 **Strike dans le futur (« forward start »)** : le niveau initial n'est pas encore connu, mais tout le produit est exprimé en % de ce niveau, donc on peut le pricer dès aujourd'hui.
 - Tous les flux sont décalés de (date de strike − aujourd'hui) et actualisés depuis aujourd'hui. Le taux est lu sur la courbe à la bonne maturité (délai avant le strike + maturité).

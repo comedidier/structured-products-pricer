@@ -40,6 +40,27 @@ def simulate_gbm(S0, r, q, sigma, T, n_steps, n_paths, seed=None):
     return S0 * np.exp(log_paths)
 
 
+def simulate_gbm_on_grid(S0, r, q, sigma, times, n_paths, seed=None):
+    """
+    Comme simulate_gbm, mais sur une grille de dates QUELCONQUE (en années, croissantes, > 0).
+    Utile quand les pas ne sont pas réguliers : ex. des clôtures quotidiennes pendant
+    3 mois (best strike), puis une observation par trimestre.
+
+    Renvoie un tableau (n_paths, len(times) + 1) ; la colonne 0 = S0 (aujourd'hui).
+    """
+    rng = np.random.default_rng(seed)
+    times = np.asarray(times, dtype=float)
+    if np.any(np.diff(np.concatenate([[0.0], times])) <= 0):
+        raise ValueError("les dates de la grille doivent être strictement croissantes et > 0")
+    dts = np.diff(np.concatenate([[0.0], times]))  # durée de chaque pas
+
+    Z = rng.standard_normal((n_paths, len(times)))
+    log_returns = (r - q - 0.5 * sigma**2) * dts + sigma * np.sqrt(dts) * Z
+    log_paths = np.cumsum(log_returns, axis=1)
+    log_paths = np.hstack([np.zeros((n_paths, 1)), log_paths])
+    return S0 * np.exp(log_paths)
+
+
 def mc_european_price(S0, K, T, r, q, sigma, option_type="call", n_paths=100_000, seed=None):
     """
     Prix Monte Carlo d'une option européenne.

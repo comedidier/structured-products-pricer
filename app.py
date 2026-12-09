@@ -468,6 +468,17 @@ if produit == "Autocall":
             help="À maturité (européenne) : seul le niveau final compte. Quotidienne : la barrière est activée "
                  "si une seule clôture passe dessous ; une fin à 80 % peut alors faire perdre de l'argent.")
         memoire = True if athena else st.checkbox("Effet mémoire", value=True, key="ac_mem")
+        st.markdown("**Strike**")
+        date_strike = st.date_input(
+            "Date de strike", value=date.today(), min_value=date.today(), format="DD/MM/YYYY", key="ac_strike",
+            help="Date où le niveau initial est fixé. Dans le futur (« forward start »), le produit se price dès "
+                 "aujourd'hui car tout est exprimé en % de ce niveau ; le calendrier d'observations part de cette date.")
+        c6, c7 = st.columns(2)
+        best_strike = c6.selectbox(
+            "Best strike", ["Aucun", "1 mois", "2 mois", "3 mois", "6 mois"], key="ac_best_strike",
+            help="Niveau initial = plus bas des cours pendant cette période après le strike (lookback). "
+                 "Plus favorable à l'investisseur : le coupon baisse. La période doit finir avant la 1re observation.")
+        frequence_lookback = c7.selectbox("Cours du best strike", ["Quotidiens", "Mensuels"], key="ac_lookback_freq")
         airbag = st.checkbox(
             "Effet airbag", value=False, key="ac_airbag",
             help="Sous la barrière de protection, la perte se calcule depuis la barrière et non depuis 100 : "
@@ -476,23 +487,35 @@ if produit == "Autocall":
         price = st.form_submit_button("Price", type="primary", use_container_width=True)
 
     quotidienne = price and type_protection == "Quotidienne"
-    combinaison_refusee = price and airbag and quotidienne
-    if combinaison_refusee:
-        with col_resultat:
-            st.error("L'effet airbag n'est possible qu'avec une barrière de protection **à maturité**. "
-                     "Décochez l'airbag ou choisissez l'observation à maturité.")
-        price = False
-
+    combinaison_refusee = False
     if price:
-        marche, source_taux = construire_marche(saisie, maturite)
         frequence_par_an = {"Trimestrielles": 4, "Semestrielles": 2, "Annuelles": 1}[frequence]
         dates = np.arange(1, maturite * frequence_par_an + 1) / frequence_par_an
         barriere_rappel = rappel if step_down == 0 else step_down_barriers(dates, rappel, step_down / 100)
-        ac = Autocall(maturity=maturite, observation_frequency=frequence_par_an,
-                      autocall_barrier=barriere_rappel, protection_barrier=protection,
-                      no_call_periods=int(non_rappel), coupon_type=type_ac.lower(), memory=memoire, airbag=airbag,
-                      protection_barrier_type="daily" if quotidienne else "european",
-                      **({"final_coupon_barrier": barriere_coupon} if athena else {"coupon_barrier": barriere_coupon}))
+        delai_strike = (date_strike - date.today()).days / 365  # en années
+        mois_lookback = 0 if best_strike == "Aucun" else int(best_strike.split()[0])
+        try:
+            ac = Autocall(maturity=maturite, observation_frequency=frequence_par_an,
+                          autocall_barrier=barriere_rappel, protection_barrier=protection,
+                          no_call_periods=int(non_rappel), coupon_type=type_ac.lower(), memory=memoire,
+                          airbag=airbag, protection_barrier_type="daily" if quotidienne else "european",
+                          strike_delay=delai_strike, lookback_period=mois_lookback / 12,
+                          lookback_frequency="daily" if frequence_lookback == "Quotidiens" else "monthly",
+                          **({"final_coupon_barrier": barriere_coupon} if athena
+                             else {"coupon_barrier": barriere_coupon}))
+        except ValueError as erreur:
+            # Combinaison refusée par le produit (airbag + barrière quotidienne, lookback trop long...)
+            combinaison_refusee, price = True, False
+            message = str(erreur)
+            with col_resultat:
+                st.error(f"Paramètres incompatibles : {message[0].upper() + message[1:]}.")
+
+    if price:
+        # Taux lu sur la courbe à l'échéance réelle : délai avant le strike + maturité
+        marche, source_taux = construire_marche(saisie, delai_strike + maturite)
+        options_strike = (
+            ([f"strike le {date_strike:%d/%m/%Y}"] if delai_strike > 0 else [])
+            + ([f"best strike {mois_lookback} mois ({frequence_lookback.lower()})"] if mois_lookback else []))
         niveaux = ac.autocall_levels()
         dates_rappel = dates[:-1][np.isfinite(niveaux[:-1])]  # dates où le rappel est possible
         premier_rappel = (f"{nombre(dates_rappel[0], 2)} an" if len(dates_rappel) else "jamais")
@@ -515,7 +538,8 @@ if produit == "Autocall":
                           "périodes écoulées." if athena else "Phoenix : versé à chaque date au-dessus de la barrière."))
         st.session_state[f"res_ac_{type_ac}"] = entete_resultat(
             marche, source_taux, saisie["marge"],
-            f"Autocall {type_ac} · protection {'quotidienne' if quotidienne else 'à maturité'} · Monte Carlo "
+            f"Autocall {type_ac} · protection {'quotidienne' if quotidienne else 'à maturité'} · "
+            + "".join(f"{o} · " for o in options_strike) + "Monte Carlo "
             f"({nombre(N_PATHS, 0)} trajectoires{', 252 pas par an' if quotidienne else ''})") | {
             "prix": [
                 ("Coupon au pair", pct(ac.coupon), aide_coupon),

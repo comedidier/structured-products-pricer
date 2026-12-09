@@ -11,7 +11,7 @@ Côme débute en Python : explique ce que tu fais, en français, et privilégie 
 
 ## Architecture
 - `pricer/black_scholes.py` : prix et greeks Black-Scholes (dividende continu).
-- `pricer/monte_carlo.py` : simulation GBM, pricing européen Monte Carlo.
+- `pricer/monte_carlo.py` : simulation GBM (grille régulière ou quelconque), pricing européen Monte Carlo.
 - `pricer/market.py` : dataclass `Market` (spot, rate, div_yield, vol, funding_spread).
 - `pricer/market_data.py` : données de marché automatiques et recherche de sous-jacents. Calculs purs (vol historique, dividende, interpolation de la courbe, mise en forme de la recherche, devises GBp → GBP, choix du spot entre dernier cours différé et clôture) séparés des téléchargements (yfinance, API BCE) pour être testés hors ligne.
 - `pricer/data/cac40.py` : composition du CAC 40 (nom, ticker Yahoo). À mettre à jour à chaque révision trimestrielle d'Euronext.

@@ -465,3 +465,104 @@ def test_airbag_refuse_avec_barriere_quotidienne():
 def test_type_de_barriere_inconnu():
     with pytest.raises(ValueError, match="protection_barrier_type"):
         PhoenixAutocall(protection_barrier_type="weekly")
+
+
+# --- Strike dans le futur (forward start) -------------------------------------------
+
+def test_forward_start_ne_change_que_l_actualisation():
+    """
+    Dans le modèle GBM, les performances après le strike ne dépendent pas du niveau au
+    strike : sur les mêmes tirages, le prix d'un strike dans 6 mois = prix d'un strike
+    aujourd'hui × e^(-(r + spread) × 0,5).
+    """
+    aujourd_hui = PhoenixAutocall(maturity=5, coupon=0.07)
+    futur = replace(aujourd_hui, strike_delay=0.5)
+    df = np.exp(-(MKT.rate + MKT.funding_spread) * 0.5)
+    assert futur.price_mc(MKT, n_paths=20_000, seed=4)[0] == pytest.approx(
+        df * aujourd_hui.price_mc(MKT, n_paths=20_000, seed=4)[0], rel=1e-12)
+
+
+def test_forward_start_meme_coupon_au_pair():
+    """Le nominal est payé au strike : à taux constants, le coupon au pair ne change pas."""
+    aujourd_hui = PhoenixAutocall(maturity=5)
+    futur = replace(aujourd_hui, strike_delay=0.75)
+    assert futur.fair_coupon(MKT, n_paths=20_000) == pytest.approx(aujourd_hui.fair_coupon(MKT, n_paths=20_000),
+                                                                  rel=1e-10)
+
+
+def test_forward_start_delta_nul():
+    """Avant le strike, +1 % de spot déplace aussi le niveau initial : performances inchangées."""
+    greeks = PhoenixAutocall(maturity=3, strike_delay=0.25).greeks(MKT, n_paths=20_000)
+    assert greeks["delta"] == 0.0 and greeks["gamma"] == 0.0
+    assert greeks["vega"] != 0.0
+
+
+def test_strike_dans_le_passe_refuse():
+    with pytest.raises(ValueError, match="passé"):
+        PhoenixAutocall(strike_delay=-0.1)
+
+
+# --- Best strike (lookback) ------------------------------------------------------------
+
+def test_lookback_nul_meme_prix():
+    """Lookback de durée nulle : exactement le produit sans best strike."""
+    sans = PhoenixAutocall(maturity=3)
+    nul = replace(sans, lookback_period=0.0, lookback_frequency="monthly")
+    assert nul.price_mc(MKT, n_paths=20_000, seed=8) == sans.price_mc(MKT, n_paths=20_000, seed=8)
+
+
+def test_lookback_coupon_au_pair_baisse_avec_la_duree():
+    """Plus la période est longue, plus le niveau initial est bas : produit plus favorable, coupon plus bas."""
+    base = PhoenixAutocall(maturity=5, observation_frequency=2)
+    coupons = [replace(base, lookback_period=mois / 12, lookback_frequency="monthly").fair_coupon(MKT, n_paths=50_000)
+               for mois in (0, 1, 3, 5)]
+    assert coupons == sorted(coupons, reverse=True)
+
+
+def test_reference_inferieure_au_cours_de_depart():
+    """Le niveau de référence (plus bas du lookback) est toujours <= le cours au début de la période."""
+    produit = PhoenixAutocall(maturity=2, observation_frequency=2, lookback_period=0.25)
+    obs, lookback, _ = produit._simulate_levels(MKT, 20_000, seed=6)
+    perfs, _ = produit._to_perfs((obs, lookback, None))
+    reference = obs / perfs  # niveau de référence de chaque trajectoire (en multiple du cours au strike)
+    assert np.all(reference <= 1.0 + 1e-12)
+    np.testing.assert_allclose(reference[:, 0], np.minimum(1.0, lookback.min(axis=1)))
+
+
+def test_lookback_a_la_main():
+    """Strike à 100, plus bas du lookback à 80 : une fin à 96 (= 120 % de 80) rappelle le produit."""
+    produit = PhoenixAutocall(maturity=1, coupon=0.08, observation_frequency=4,
+                              lookback_period=2 / 12, lookback_frequency="monthly")
+    obs = np.array([[0.96, 0.0, 0.0, 0.0]])
+    lookback = np.array([[0.90, 0.80]])
+    perfs, _ = produit._to_perfs((obs, lookback, None))
+    assert perfs[0, 0] == pytest.approx(1.2)
+    assert produit.cash_flows(perfs, TAUX_ZERO)["pv"][0] == pytest.approx(102.0)
+
+
+def test_lookback_grille_de_dates():
+    produit = PhoenixAutocall(maturity=1, observation_frequency=4, lookback_period=2 / 12,
+                              lookback_frequency="monthly")
+    np.testing.assert_allclose(produit.lookback_times(), [1 / 12, 2 / 12])
+    assert len(replace(produit, lookback_period=21 / 252, lookback_frequency="daily").lookback_times()) == 21
+
+
+def test_lookback_parametres_refuses():
+    with pytest.raises(ValueError, match="avant la première date"):
+        PhoenixAutocall(observation_frequency=4, lookback_period=0.25, lookback_frequency="monthly")
+    with pytest.raises(ValueError, match="nombre entier"):
+        PhoenixAutocall(lookback_period=0.1, lookback_frequency="monthly")
+    with pytest.raises(ValueError, match="best strike.*européenne"):
+        PhoenixAutocall(lookback_period=1 / 12, lookback_frequency="monthly", protection_barrier_type="daily")
+    with pytest.raises(ValueError, match="lookback_frequency"):
+        PhoenixAutocall(lookback_frequency="weekly")
+
+
+def test_lookback_delta_quasi_nul():
+    """
+    Avec un best strike, le niveau initial suit le marché pendant le lookback : le delta
+    d'aujourd'hui est bien plus petit que celui du produit classique.
+    """
+    classique = PhoenixAutocall(maturity=5, observation_frequency=2)
+    best = replace(classique, lookback_period=3 / 12, lookback_frequency="monthly")
+    assert abs(best.greeks(MKT, n_paths=50_000)["delta"]) < abs(classique.greeks(MKT, n_paths=50_000)["delta"])

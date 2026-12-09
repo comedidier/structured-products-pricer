@@ -251,3 +251,28 @@ def test_autocall_airbag_et_quotidienne_refuses(app):
     cliquer_price(app, "form_ac")
     assert any("airbag" in e.value for e in app.error)
     assert not app.metric
+
+
+
+def test_autocall_strike_futur(app):
+    """Strike dans 6 mois : delta nul, mention dans l'en-tête, taux lu à 6 mois + maturité."""
+    from datetime import date, timedelta
+    app.radio(key="produit").set_value("Autocall").run()
+    app.date_input(key="ac_strike").set_value(date.today() + timedelta(days=182))
+    cliquer_price(app, "form_ac")
+    assert any("strike le" in c.value for c in app.caption)
+    assert en_nombre(metrique(app, "Delta")) == 0
+
+
+def test_autocall_best_strike(app):
+    """Best strike 2 mois : coupon au pair plus bas ; 6 mois avec des observations trimestrielles : refusé."""
+    cliquer_price(app, "form_ac")
+    coupon_sans = en_nombre(metrique(app, "Coupon au pair"))
+    app.selectbox(key="ac_best_strike").set_value("2 mois")
+    cliquer_price(app, "form_ac")
+    assert any("best strike 2 mois" in c.value for c in app.caption)
+    assert en_nombre(metrique(app, "Coupon au pair")) < coupon_sans
+    app.selectbox(key="ac_best_strike").set_value("6 mois")
+    cliquer_price(app, "form_ac")
+    assert any("avant la première date" in e.value for e in app.error)
+    assert not app.metric

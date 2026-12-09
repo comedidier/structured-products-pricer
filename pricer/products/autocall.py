@@ -25,6 +25,16 @@ sous-jacent à son niveau initial :
        - sinon : 100.
      Une fin à 80 % peut alors faire perdre de l'argent, contrairement au cas européen.
 
+Date de strike dans le futur (« forward start », strike_delay > 0) : tout est en %
+du niveau initial, qui sera fixé plus tard. Dans le modèle (GBM), les performances
+après le strike ne dépendent pas du niveau au strike : seule l'actualisation change.
+L'investisseur paie le nominal à la date de strike.
+
+Best strike (lookback_period > 0) : le niveau initial est le PLUS BAS entre le cours
+du jour de strike et les cours observés pendant la période de lookback (clôtures
+quotidiennes ou mensuelles). Le calendrier d'observations ne change pas (il part de la
+date de strike) ; la période de lookback doit se terminer avant la 1re observation.
+
 Athena (coupon_type="athena") : pas de coupon périodique. Le coupon n'est versé
 qu'AU MOMENT DU RAPPEL, multiplié par le nombre de périodes écoulées (effet
 « boule de neige ») :
@@ -49,10 +59,11 @@ from dataclasses import dataclass, replace
 import numpy as np
 
 from pricer.market import Market
-from pricer.monte_carlo import simulate_gbm
+from pricer.monte_carlo import simulate_gbm, simulate_gbm_on_grid
 
 
 COUPON_TYPES = ("phoenix", "athena")
+LOOKBACK_PAR_AN = {"daily": 252, "monthly": 12}  # observations du best strike par an
 
 
 @dataclass
@@ -78,6 +89,11 @@ class Autocall:
     # Observation de la barrière de protection : "european" (à maturité seulement)
     # ou "daily" (chaque clôture depuis le strike)
     protection_barrier_type: str = "european"
+    # Date de strike dans le futur : délai en années entre aujourd'hui et le strike (0 = aujourd'hui)
+    strike_delay: float = 0.0
+    # Best strike : durée de la période de lookback (en années, ex. 0.25 = 3 mois) et fréquence
+    lookback_period: float = 0.0
+    lookback_frequency: str = "daily"  # "daily" (clôtures quotidiennes) ou "monthly"
 
     def __post_init__(self):
         n = self.maturity * self.observation_frequency
@@ -96,8 +112,31 @@ class Autocall:
         if self.protection_barrier_type == "daily" and abs(252 / self.observation_frequency
                                                          - round(252 / self.observation_frequency)) > 1e-9:
             raise ValueError("barrière quotidienne : 252 doit être divisible par la fréquence d'observation")
+        if self.strike_delay < 0:
+            raise ValueError("la date de strike ne peut pas être dans le passé (strike_delay < 0)")
+        if self.lookback_frequency not in LOOKBACK_PAR_AN:
+            raise ValueError("lookback_frequency doit être 'daily' ou 'monthly'")
+        n_lookback = self.lookback_period * LOOKBACK_PAR_AN[self.lookback_frequency]
+        if self.lookback_period < 0 or abs(n_lookback - round(n_lookback)) > 1e-9:
+            raise ValueError("la période de lookback doit contenir un nombre entier d'observations "
+                             "(ex. 0.25 an = 63 jours ou 3 mois)")
+        if self.lookback_period > 0 and self.lookback_period >= 1 / self.observation_frequency - 1e-9:
+            raise ValueError("la période de lookback doit se terminer avant la première date "
+                                 "d'observation (ex. 2 mois de lookback pour des observations trimestrielles)")
+        if self.lookback_period > 0 and self.protection_barrier_type == "daily":
+            raise ValueError("le best strike n'est possible qu'avec une barrière de protection européenne "
+                             "(observée à maturité)")
         if self.coupon_type not in COUPON_TYPES:
             raise ValueError(f"type de coupon inconnu : {self.coupon_type!r} (choix : phoenix, athena)")
+
+    def start_offset(self):
+        """Temps (en années, depuis aujourd'hui) de la date de strike, où commence le calendrier."""
+        return self.strike_delay
+
+    def lookback_times(self):
+        """Dates d'observation du best strike, depuis la date de strike (vide sans lookback)."""
+        n = round(self.lookback_period * LOOKBACK_PAR_AN[self.lookback_frequency])
+        return np.arange(1, n + 1) / LOOKBACK_PAR_AN[self.lookback_frequency]
 
     def observation_dates(self):
         """Dates d'observation en années (ex : 0.25, 0.5, ..., 5.0)."""
@@ -175,7 +214,7 @@ class Autocall:
 
         for i, t in enumerate(dates):
             perf = perfs[:, i]
-            df = np.exp(-funding_rate * t)
+            df = np.exp(-funding_rate * (self.start_offset() + t))  # actualisé depuis aujourd'hui
             derniere_date = i == len(dates) - 1
             nb_periodes = i + 1  # périodes écoulées depuis le départ
 
@@ -228,8 +267,42 @@ class Autocall:
         paquets de `batch_size` trajectoires, et une période d'observation à la fois :
         on ne garde que la perf en fin de période et le minimum courant.
         """
+        return self._to_perfs(self._simulate_levels(market, n_paths, seed, batch_size))
+
+    def _to_perfs(self, niveaux, choc=0.0):
+        """
+        Niveaux simulés -> (perfs, path_min) par rapport au niveau initial du produit.
+
+        niveaux : (obs, lookback, path_min), en multiples du cours à la date de strike.
+        choc    : décalage du spot d'aujourd'hui (+0.01 = +1 %), pour les greeks.
+            - Strike aujourd'hui : le cours du jour est déjà fixé, seuls les cours
+              futurs bougent avec le spot.
+            - Strike dans le futur : le niveau initial bouge AUSSI avec le spot ;
+              les performances ne changent pas (delta nul avant le strike).
+        """
+        obs, lookback, path_min = niveaux
+        if self.strike_delay > 0:
+            choc = 0.0  # tout est multiplié par (1 + choc), y compris le niveau initial : ça se simplifie
+        facteur = 1 + choc
+        reference = 1.0
+        if lookback is not None:
+            # Best strike : le plus bas entre le cours du strike (1) et les cours du lookback
+            reference = np.minimum(1.0, (lookback * facteur).min(axis=1))[:, None]
+        perfs = obs * facteur / reference
+        plus_bas = None if path_min is None else path_min * facteur
+        return perfs, plus_bas
+
+    def _simulate_levels(self, market: Market, n_paths, seed, batch_size=20_000):
+        """Cours simulés (en multiples du cours au strike) : (obs, lookback, path_min)."""
+        if self.lookback_period > 0:
+            # Grille irrégulière : dates du lookback, puis dates d'observation
+            t_lookback = self.lookback_times()
+            grille = np.concatenate([t_lookback, self.observation_dates()])
+            chemins = simulate_gbm_on_grid(1.0, market.rate, market.div_yield, market.vol,
+                                           grille, n_paths, seed)[:, 1:]
+            return chemins[:, len(t_lookback):], chemins[:, :len(t_lookback)], None
         if self.protection_barrier_type == "european":
-            return self.simulate_perfs(market, n_paths, seed), None
+            return self.simulate_perfs(market, n_paths, seed), None, None
 
         rng = np.random.default_rng(seed)
         n_obs = len(self.observation_dates())
@@ -252,7 +325,7 @@ class Autocall:
                 log_perf = chemin[:, -1]
                 perfs[debut:fin, i] = np.exp(log_perf)
             path_min[debut:fin] = plus_bas
-        return perfs, path_min
+        return perfs, None, path_min
 
     def _pv(self, market, n_paths, seed):
         perfs, path_min = self.simulate(market, n_paths, seed)
@@ -269,6 +342,8 @@ class Autocall:
     def fair_coupon(self, market: Market, margin=0.0, n_paths=200_000, seed=42):
         """
         Coupon annuel qui fait valoir le produit nominal × (1 - marge).
+        Le nominal est payé à la date de strike : avec un strike dans le futur, la
+        condition de pair porte sur la valeur à cette date (actualisée jusqu'à aujourd'hui).
 
         Astuce : sur une trajectoire donnée, la valeur du produit est une fonction
         affine du coupon (prix = A × coupon + B). On price donc deux fois sur les
@@ -279,7 +354,8 @@ class Autocall:
         perfs, path_min = self.simulate(market, n_paths, seed)
         B = replace(self, coupon=0.0).cash_flows(perfs, market, path_min)["pv"].mean()
         A = replace(self, coupon=1.0).cash_flows(perfs, market, path_min)["pv"].mean() - B
-        return (self.notional * (1 - margin) - B) / A
+        df_strike = np.exp(-(market.rate + market.funding_spread) * self.strike_delay)
+        return (self.notional * (1 - margin) * df_strike - B) / A
 
     # ------------------------------------------------------------------
     # Greeks par bump & reprice
@@ -296,14 +372,14 @@ class Autocall:
         def prix(m):
             return self.price_mc(m, n_paths, seed)[0]
 
-        # Le prix du produit dépend du spot seulement via la performance S/S0.
-        # Bumper le spot de 1 % revient à démarrer les trajectoires à 1.01 au lieu de 1
-        # (le plus bas de la trajectoire bouge de la même façon). On simule une seule fois.
-        perfs, path_min = self.simulate(market, n_paths, seed)
+        # Le prix du produit dépend du spot seulement via les performances.
+        # Bumper le spot de 1 % revient à multiplier les cours futurs par 1.01
+        # (voir _to_perfs pour le best strike et le strike futur). On simule une seule fois.
+        niveaux = self._simulate_levels(market, n_paths, seed)
 
         def prix_spot(choc):
-            plus_bas = None if path_min is None else path_min * (1 + choc)
-            return self.cash_flows(perfs * (1 + choc), market, plus_bas)["pv"].mean()
+            perfs, plus_bas = self._to_perfs(niveaux, choc)
+            return self.cash_flows(perfs, market, plus_bas)["pv"].mean()
 
         p0, p_up, p_down = prix_spot(0.0), prix_spot(0.01), prix_spot(-0.01)
         vega = (prix(replace(market, vol=market.vol + 0.01)) - prix(replace(market, vol=market.vol - 0.01))) / 2

@@ -21,6 +21,7 @@ Pricer de produits structurés en Python : formules fermées de Black-Scholes et
 - [x] Autocall Athena (coupons « boule de neige » versés au rappel)
 - [x] Effet airbag sur l'autocall (perte calculée depuis la barrière de protection)
 - [x] Barrière de protection de l'autocall observée à maturité ou chaque jour
+- [x] Autocall : date de strike dans le futur et best strike (lookback)
 
 ## Application
 
@@ -140,6 +141,14 @@ Option des autocalls (`protection_barrier_type="daily"`) : la barrière est acti
 Simulation : 252 pas par an, par paquets de 20 000 trajectoires et une période d'observation à la fois, en ne gardant que les performances aux dates d'observation et le plus bas de chaque trajectoire. L'airbag est refusé avec cette barrière. Tests : sur les mêmes trajectoires, la barrière quotidienne ne rapporte jamais plus que l'européenne ; avec une barrière à 0, les deux sont identiques ; le coupon au pair est plus élevé.
 
 Exemple sur Accor (Phoenix 5 ans, coupon 70 %, protection 60 %) : coupon au pair de 12,0 % en quotidien contre 10,9 % à maturité ; probabilité de perte de 16,9 % contre 12,8 %.
+
+## Strike dans le futur et best strike
+
+**Strike dans le futur** (`strike_delay`) : le niveau initial sera fixé plus tard, mais tout le produit est en % de ce niveau, donc il se price dès aujourd'hui. Dans le modèle (GBM), les performances après le strike ne dépendent pas du niveau au strike : seule l'actualisation change. Le test le vérifie exactement (prix = prix d'un strike immédiat × e^(−(r + spread) × délai)). Le nominal étant payé au strike, le coupon au pair ne change qu'à travers le taux, lu sur la courbe au délai + maturité. Le delta est nul avant le strike.
+
+**Best strike** (`lookback_period`, `lookback_frequency`) : le niveau initial est le **plus bas** des cours pendant une période après le strike (clôtures quotidiennes ou mensuelles). Toutes les barrières sont en % de ce niveau, plus bas : rappel plus probable, protection mieux placée, coupon au pair plus bas. Le calendrier d'observations ne change pas ; la période doit se terminer avant la 1re observation. Simulation sur une grille de dates quelconque (`simulate_gbm_on_grid`).
+
+Exemple sur Accor (Phoenix 5 ans trimestriel, coupon 70 %, protection 60 %) : coupon au pair de 6,7 % avec 2 mois de best strike quotidien, contre 10,9 % sans ; probabilité de perte de 4,3 % contre 12,8 %.
 
 ## Installation
 

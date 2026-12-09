@@ -47,3 +47,26 @@ def test_reproductible_avec_seed():
     a = mc_european_price(S0, 100, T, r, q, sigma, "call", n_paths=10_000, seed=7)
     b = mc_european_price(S0, 100, T, r, q, sigma, "call", n_paths=10_000, seed=7)
     assert a == b
+
+
+def test_grille_reguliere_egale_simulate_gbm():
+    """Sur une grille régulière, simulate_gbm_on_grid donne exactement les mêmes trajectoires."""
+    from pricer.monte_carlo import simulate_gbm_on_grid
+    T, n = 2.0, 8
+    regulier = simulate_gbm(100, 0.03, 0.01, 0.2, T, n, 5_000, seed=11)
+    grille = simulate_gbm_on_grid(100, 0.03, 0.01, 0.2, np.arange(1, n + 1) * T / n, 5_000, seed=11)
+    np.testing.assert_allclose(grille, regulier, rtol=1e-12)
+
+
+def test_grille_irreguliere_bonne_loi():
+    """Grille irrégulière : la moyenne de S_t vaut S0 e^((r-q)t) à chaque date."""
+    from pricer.monte_carlo import simulate_gbm_on_grid
+    dates = np.array([1 / 252, 5 / 252, 0.25, 1.0, 3.0])
+    chemins = simulate_gbm_on_grid(100, 0.03, 0.01, 0.2, dates, 200_000, seed=2)
+    np.testing.assert_allclose(chemins[:, 1:].mean(axis=0), 100 * np.exp(0.02 * dates), rtol=0.005)
+
+
+def test_grille_non_croissante_refusee():
+    from pricer.monte_carlo import simulate_gbm_on_grid
+    with pytest.raises(ValueError, match="croissantes"):
+        simulate_gbm_on_grid(100, 0.03, 0.0, 0.2, [0.5, 0.25], 10)
