@@ -14,6 +14,8 @@ Mise en page (une seule page, sans barre latérale), de haut en bas :
 
 from datetime import date, datetime, timedelta
 
+import html
+
 import matplotlib.pyplot as plt
 from dataclasses import replace
 
@@ -36,6 +38,26 @@ MARGE_DEFAUT = 1.0  # en %
 ACTION_VIDE = {"spot": None, "vol": None, "div_yield": None, "dividendes_12m": None, "date": None}
 
 st.set_page_config(page_title="Pricer de produits structurés", layout="wide")
+
+# Interface compacte : tout ce qui précède le bouton Price doit tenir sur un écran de 13 pouces
+# (fenêtre d'environ 1440 × 800). Marges, polices et espacements réduits ; grille de résultats compacte.
+st.markdown("""<style>
+.block-container {padding-top: 3.2rem; padding-bottom: 1rem;}
+h1 {font-size: 1.45rem !important; padding: 0 0 0.2rem 0 !important;}
+h3 {font-size: 1.05rem !important; padding: 0 !important;}
+[data-testid="stVerticalBlock"] {gap: 0.45rem;}
+[data-testid="stWidgetLabel"] p, [data-testid="stCaptionContainer"] {font-size: 0.78rem;}
+[data-testid="stWidgetLabel"] {min-height: 1rem; margin-bottom: 0.1rem;}
+[data-testid="stMarkdownContainer"] p {font-size: 0.88rem; margin-bottom: 0.2rem;}
+input, [data-baseweb="select"] div {font-size: 0.85rem !important;}
+[data-baseweb="input"], [data-baseweb="select"] > div {min-height: 2.1rem;}
+[data-testid="stExpander"] summary {padding-top: 0.3rem; padding-bottom: 0.3rem;}
+[data-testid="stSliderTickBar"] {display: none;}
+.grille-resultat {display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.15rem 0.8rem;}
+.metrique {border-bottom: 1px solid rgba(128, 128, 128, 0.2); padding: 0.15rem 0; cursor: help;}
+.metrique .libelle {font-size: 0.74rem; color: rgba(110, 110, 120, 1);}
+.metrique .valeur {font-size: 1.02rem; font-weight: 600;}
+</style>""", unsafe_allow_html=True)
 
 
 # ----------------------------------------------------------------------
@@ -75,26 +97,33 @@ def payoff_chart(perfs, courbes, barrieres, titre):
     courbes   : liste de (valeurs, libellé, style de ligne)
     barrieres : liste de (niveau en % du spot initial, libellé)
     """
-    fig, ax = plt.subplots(figsize=(7, 3.6))
+    fig, ax = plt.subplots(figsize=(6, 3.1))  # petit : affiché à côté du résultat
     for valeurs, libelle, style in courbes:
-        ax.plot(100 * perfs, valeurs, style, label=libelle, linewidth=2)
+        ax.plot(100 * perfs, valeurs, style, label=libelle, linewidth=1.8)
     for niveau, libelle in barrieres:
         ax.axvline(100 * niveau, color="grey", linestyle=":", linewidth=1)
         ax.text(100 * niveau, ax.get_ylim()[0], f" {libelle}", fontsize=8, va="bottom", rotation=90, color="grey")
     ax.axhline(100, color="black", linewidth=0.6)
-    ax.set_xlabel("Sous-jacent à maturité (% du niveau initial)")
-    ax.set_ylabel("Remboursement (nominal 100)")
-    ax.set_title(titre)
+    ax.set_xlabel("Sous-jacent à maturité (% du niveau initial)", fontsize=8)
+    ax.set_ylabel("Remboursement (nominal 100)", fontsize=8)
+    ax.tick_params(labelsize=7)
+    ax.set_title(titre, fontsize=9)
     ax.legend(fontsize=8, loc="lower right")
     ax.grid(alpha=0.3)
     fig.tight_layout()
     return fig
 
 
-def ligne_de_metriques(items):
-    """Affiche une ligne de métriques : items = liste de (libellé, valeur, aide)."""
-    for colonne, (libelle, valeur, aide) in zip(st.columns(len(items)), items):
-        colonne.metric(libelle, valeur, help=aide)
+def grille_de_metriques(items):
+    """
+    Grille compacte de résultats (3 par ligne), à la place des grosses st.metric.
+    items = liste de (libellé, valeur, aide) ; l'aide s'affiche en infobulle au survol (attribut title).
+    """
+    cases = "".join(
+        f'<div class="metrique" title="{html.escape(aide or "", quote=True)}">'
+        f'<div class="libelle">{html.escape(libelle)}</div><div class="valeur">{html.escape(valeur)}</div></div>'
+        for libelle, valeur, aide in items)
+    st.markdown(f'<div class="grille-resultat">{cases}</div>', unsafe_allow_html=True)
 
 
 # ----------------------------------------------------------------------
@@ -334,18 +363,19 @@ def saisie_marche():
         c1.caption(f"Clôture du {date_fr(action['date'])}")
     else:
         c1.caption("Pas de données : à saisir" if sous_jacent_choisi else "Aucun sous-jacent")
-    vol = c2.number_input("Vol historique (%)", 1.0, 150.0, arrondi(action["vol"], 100), 0.5, placeholder="à saisir",
-                          key=f"mkt_vol_{version}", help="Écart-type des rendements quotidiens sur un an × √252.")
-    div = c3.number_input("Dividende continu (%)", 0.0, 20.0, arrondi(action["div_yield"], 100), 0.1,
+    vol = c2.number_input("Vol (%)", 1.0, 150.0, arrondi(action["vol"], 100), 0.5, placeholder="à saisir",
+                          key=f"mkt_vol_{version}", help="Volatilité historique : écart-type des rendements quotidiens sur un "
+                                                       "an × √252.")
+    div = c3.number_input("Dividende (%)", 0.0, 20.0, arrondi(action["div_yield"], 100), 0.1,
                           placeholder="à saisir",
-                          key=f"mkt_div_{version}", help="Dividendes des 12 derniers mois / spot, en taux continu.")
+                          key=f"mkt_div_{version}", help="Taux de dividende continu : dividendes des 12 derniers mois / spot.")
     taux = c4.number_input(f"Taux {devise_produit} (%)", -2.0, 15.0, value=None, step=0.1, key="mkt_taux",
                            placeholder="courbe" if a_une_courbe else "à saisir",
                            help=f"Taux sans risque {devise_produit}. Laisser vide pour prendre la courbe à la "
                                 f"maturité du produit." if a_une_courbe else
                                 f"Pas de courbe {devise_produit} automatique : saisissez le taux sans risque.")
-    spread = c5.number_input("Spread émetteur (bp)", 0, 500, SPREAD_DEFAUT_BP, 5, key="mkt_spread",
-                             help="Les flux payés par l'émetteur sont actualisés à taux + spread.")
+    spread = c5.number_input("Spread (bp)", 0, 500, SPREAD_DEFAUT_BP, 5, key="mkt_spread",
+                             help="Spread de crédit de l'émetteur : les flux qu'il paie sont actualisés à taux + spread.")
     marge = c6.number_input("Marge (%)", 0.0, 5.0, MARGE_DEFAUT, 0.1, key="mkt_marge",
                             help="Le produit est structuré pour valoir 100 × (1 − marge).")
     saisie = {"spot": spot, "vol": None if vol is None else vol / 100, "div": None if div is None else div / 100,
@@ -464,14 +494,12 @@ def afficher_resultat(cle):
             f"taux {pct(m.rate, 3)} ({resultat['source_taux']}), spread {m.funding_spread * 10_000:.0f} bp, "
             f"marge {pct(resultat['marge'])}"
         )
-        ligne_de_metriques(resultat["prix"])
-        if resultat["greeks"]:
-            ligne_de_metriques(resultat["greeks"])
-        else:
-            st.caption("Greeks : pas encore disponibles pour ce produit dans le pricer.")
-        if resultat["stats"]:
-            ligne_de_metriques(resultat["stats"])
-        colonne_graphique, _ = st.columns([3, 2])  # sur toute la largeur, le graphique serait trop haut
+        # Résultats à gauche, graphique du payoff (petit) à droite
+        colonne_chiffres, colonne_graphique = st.columns([3, 2])
+        with colonne_chiffres:
+            grille_de_metriques(resultat["prix"] + resultat["greeks"] + resultat["stats"])
+            if not resultat["greeks"]:
+                st.caption("Greeks : pas encore disponibles pour ce produit dans le pricer.")
         colonne_graphique.pyplot(resultat["graphique"])
         if resultat.get("calendrier") is not None:
             afficher_calendrier(resultat["calendrier"], cle, resultat.get("calendrier_bourse"))
@@ -542,7 +570,7 @@ def bouton_price():
         st.caption(f"⚠️ {AIDE_PRICE}")
     return st.form_submit_button("Price", type="primary", use_container_width=True,
                                  help=None if donnees_ok else AIDE_PRICE)
-produit = st.radio("Produit", PRODUITS, horizontal=True, key="produit")
+produit = st.radio("Produit", PRODUITS, horizontal=True, key="produit", label_visibility="collapsed")
 
 
 # ----------------------------------------------------------------------
@@ -728,13 +756,13 @@ if produit == "Reverse convertible":
 if produit == "Autocall":
     # Choix du type HORS du formulaire : un st.form ne se met à jour qu'au clic sur Price,
     # or les champs affichés dépendent du type.
-    type_ac = st.radio(
+    c_options, c_strike = st.columns([1, 2])
+    type_ac = c_options.radio(
         "Type d'autocall", ["Phoenix", "Athena"], horizontal=True, key="ac_type",
         help="Phoenix : coupon versé à chaque date où le sous-jacent est au-dessus de la barrière de coupon. "
              "Athena : pas de coupon périodique ; les coupons s'accumulent et sont versés d'un coup au rappel "
              "(effet « boule de neige »).")
     athena = type_ac == "Athena"
-    c_options, c_strike = st.columns([1, 2])
     with c_options:
         # Options HORS du formulaire, comme le type : le champ « Barrière finale » doit apparaître
         # dès qu'on coche la case, sans attendre un clic sur Price.

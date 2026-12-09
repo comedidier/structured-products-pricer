@@ -263,7 +263,7 @@ Ajouter des coupons à la note, sur un échéancier de fréquence choisie (annue
 - Les paramètres du produit (barrières, maturité, coupon…) gardent leurs valeurs par défaut.
 - Tests : l'app démarre sans sous-jacent, sans erreur, avec des champs de marché vides et aucun calcul lancé ; après le choix d'un sous-jacent, les champs se remplissent.
 
-### 11b. Interface plus compacte
+### 11b. Interface plus compacte ✅ fait
 
 - **Objectif : tout ce qui précède le bouton Price tient sur un seul écran**, celui d'un MacBook Air 13 pouces (fenêtre de navigateur d'environ 1440 × 800 pixels).
 - Réduire la taille des polices, des marges et des espacements (petit bloc CSS injecté avec `st.markdown(..., unsafe_allow_html=True)`), utiliser des libellés courts et mettre les explications en infobulle.

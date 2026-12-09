@@ -35,7 +35,9 @@ L'application Streamlit fonctionne comme un pricer de desk, sur une seule page l
 
 1. **le bandeau du haut** : on recherche le sous-jacent par nom ou ticker (« accor », « apple », « TTE », « Nestlé ») ; chaque résultat affiche son ticker, sa place de cotation et sa devise. En dessous, ses données de marché, téléchargées automatiquement et modifiables : spot (avec l'heure du dernier cours), vol, dividende, taux, spread de l'émetteur, marge, et les paramètres quanto si besoin. Elles servent aux trois produits. Les sources et les dates sont dans l'encadré dépliable « Sources des données » ;
 2. **le produit** : on le choisit et on règle ses paramètres ;
-3. le calcul ne se lance qu'au clic sur **Price** ; **le résultat** s'affiche en dessous : coupon ou participation au pair, greeks, probabilités, heure du pricing et nombre de simulations, puis le calendrier de l'autocall en tableau.
+3. le calcul ne se lance qu'au clic sur **Price** ; **le résultat** s'affiche en dessous, dans une grille compacte (explications en infobulle) avec le graphique du payoff à côté : coupon ou participation au pair, greeks, probabilités, heure du pricing et nombre de simulations. Puis le calendrier de l'autocall en tableau.
+
+L'interface est compacte (petit bloc CSS, libellés courts) : sur un écran de 13 pouces (fenêtre de 1440 × 800), tout ce qui précède le bouton Price tient sans faire défiler la page.
 
 ![Application Streamlit](images/app.png)
 

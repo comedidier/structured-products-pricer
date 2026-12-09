@@ -52,9 +52,21 @@ def champ(at, libelle):
     return next(n for n in at.number_input if n.key.startswith("mkt_") and n.label.startswith(libelle))
 
 
+def metriques(at):
+    """
+    {libellé: valeur} de la grille de résultats (étape 11b : une grille HTML compacte, plus de st.metric).
+    Vide tant que rien n'est pricé.
+    """
+    import html
+    import re
+    grilles = [m.value for m in at.markdown if 'class="grille-resultat"' in m.value]
+    cases = re.findall(r'<div class="libelle">(.*?)</div><div class="valeur">(.*?)</div>', "".join(grilles))
+    return {html.unescape(libelle): html.unescape(valeur) for libelle, valeur in cases}
+
+
 def metrique(at, libelle):
-    """Valeur affichée d'une métrique, retrouvée par son libellé."""
-    return next(m.value for m in at.metric if m.label == libelle)
+    """Valeur affichée d'un résultat, retrouvée par son libellé."""
+    return metriques(at)[libelle]
 
 
 def en_nombre(texte):
@@ -85,7 +97,7 @@ def test_app_se_lance_et_affiche_les_donnees(app):
 
 
 def test_pas_de_calcul_avant_le_clic(app):
-    assert not any(m.label == "Participation au pair" for m in app.metric)
+    assert "Participation au pair" not in metriques(app)
 
 
 def test_price_note_capital_garanti(app):
@@ -108,7 +120,7 @@ def test_vol_saisie_a_la_main(app):
     """La vol modifiée dans le formulaire est bien utilisée : plus de vol, plus de coupon."""
     cliquer_price(app, "form_brc")
     coupon_avant = en_nombre(metrique(app, "Coupon au pair"))
-    champ(app, "Vol historique").set_value(40.0)
+    champ(app, "Vol (").set_value(40.0)
     cliquer_price(app, "form_brc")
     assert en_nombre(metrique(app, "Coupon au pair")) > coupon_avant
 
@@ -155,7 +167,7 @@ def test_app_fonctionne_sans_internet(monkeypatch):
     assert champ(at, "Spot").value is None
     cliquer_price(at, "form_cpn")
     assert any("Données manquantes" in e.value and "spot, vol, dividende" in e.value for e in at.error)
-    assert not at.metric
+    assert not metriques(at)
     champ(at, "Spot").set_value(50.0)
     champ(at, "Vol").set_value(25.0)
     champ(at, "Dividende").set_value(2.0).run()
@@ -195,7 +207,7 @@ def test_recherche_d_un_sous_jacent(app, monkeypatch):
     assert any("Pas de courbe de taux automatique en GBP" in w.value for w in app.warning)
     cliquer_price(app, "form_cpn")
     assert any("Taux sans risque GBP manquant" in e.value for e in app.error)
-    assert not app.metric
+    assert not metriques(app)
     assert [e.label for e in app.expander] == ["Sources des données"]  # le bandeau reste affiché
     app.number_input(key="mkt_taux").set_value(4.0)
     cliquer_price(app, "form_cpn")
@@ -265,7 +277,7 @@ def test_autocall_athena(app):
     assert not app.checkbox(key="ac_oxygene").value  # barrière finale = dernière barrière de rappel
     assert not [s for s in app.slider if s.key in ("ac_barriere_finale", "ac_coupon")]
     assert not [c for c in app.checkbox if c.key == "ac_mem"]  # pas d'effet mémoire à régler
-    assert not app.metric  # pas encore pricé : le résultat Phoenix n'est pas affiché
+    assert not metriques(app)  # pas encore pricé : le résultat Phoenix n'est pas affiché
     cliquer_price(app, "form_ac")
     assert any("Autocall Athena" in c.value for c in app.caption)
     assert en_nombre(metrique(app, "Coupon au pair")) > coupon_phoenix
@@ -301,7 +313,7 @@ def test_autocall_airbag_et_quotidienne_refuses(app):
     app.radio(key="ac_prot_type").set_value("Quotidienne")
     cliquer_price(app, "form_ac")
     assert any("airbag" in e.value for e in app.error)
-    assert not app.metric
+    assert not metriques(app)
 
 
 
@@ -430,7 +442,7 @@ def test_champs_mis_a_jour_quand_les_donnees_changent(app, monkeypatch):
     st.cache_data.clear()
     app.run()
     assert champ(app, "Spot").value == 52.0
-    assert champ(app, "Vol historique").value == 30.0
+    assert champ(app, "Vol (").value == 30.0
 
 
 
@@ -447,10 +459,10 @@ def test_page_complete_sans_recherche(donnees_fictives):
     assert at.slider(key="cpn_mat").value == 5  # paramètres du produit : valeurs par défaut
     assert [b.label for b in at.button] == ["Price"]
     marche = {n.label: n.value for n in at.number_input if n.key.startswith("mkt_")}
-    assert marche["Spot (EUR)"] is None and marche["Vol historique (%)"] is None
-    assert marche["Dividende continu (%)"] is None and marche["Taux EUR (%)"] is None
-    assert marche["Spread émetteur (bp)"] == 50 and marche["Marge (%)"] == 1.0  # paramètres de structuration
-    assert not at.metric
+    assert marche["Spot (EUR)"] is None and marche["Vol (%)"] is None
+    assert marche["Dividende (%)"] is None and marche["Taux EUR (%)"] is None
+    assert marche["Spread (bp)"] == 50 and marche["Marge (%)"] == 1.0  # paramètres de structuration
+    assert not metriques(at)
     assert any("**Aucun sous-jacent**" in m.value for m in at.markdown)
     assert any("Choisissez d'abord un sous-jacent" in c.value for c in at.caption)  # le bouton dit quoi faire
 
@@ -478,12 +490,15 @@ def test_mise_en_page_de_haut_en_bas(app):
     cliquer_price(app, "form_cpn")
     assert not app.sidebar.children  # barre latérale vide
     # Éléments de la page dans l'ordre d'affichage
-    ordre = [(e.type, getattr(e, "key", None) or getattr(e, "label", None)) for e in app.main]
+    elements = list(app.main)
+    ordre = [(e.type, getattr(e, "key", None) or getattr(e, "label", None)) for e in elements]
+    position_grille = next(i for i, e in enumerate(elements)  # grille des résultats
+                           if e.type == "markdown" and 'class="grille-resultat"' in e.value)
     def position(type_element, cle=""):
         return next(i for i, (t, k) in enumerate(ordre) if t == type_element and str(k).startswith(cle))
     assert (position("text_input", "requete") < position("number_input", "mkt_spot")
             < position("expander", "Sources des données") < position("radio", "produit")
-            < position("slider", "cpn_mat") < position("metric", "Participation"))
+            < position("slider", "cpn_mat") < position_grille)
 
 
 
@@ -505,7 +520,7 @@ def test_barriere_finale_apparait_des_que_la_case_est_cochee(app):
     cases = [e.key for e in app.main if e.type in ("checkbox", "slider")]
     position = cases.index("ac_oxygene")
     assert cases[position + 1:position + 3] == ["ac_barriere_finale", "ac_airbag"]
-    assert not app.metric  # rien n'a été pricé
+    assert not metriques(app)  # rien n'a été pricé
 
 
 def test_oxygene_fait_baisser_le_coupon_dans_l_app(app):
@@ -530,7 +545,7 @@ def test_barriere_finale_au_dessus_du_rappel_refusee(app):
     app.slider(key="ac_rappel").set_value(80)
     cliquer_price(app, "form_ac")
     assert any("barrière finale" in e.value and "plus basse" in e.value for e in app.error)
-    assert not app.metric
+    assert not metriques(app)
 
 
 
@@ -562,7 +577,7 @@ def test_calendrier_des_dates_choisies_sans_clic_sur_price(app):
     for jour, case in cases.items():
         assert case.disabled == (not paris.est_ouvert(jour))  # fermé <=> impossible à cocher
     assert any(c.disabled for c in cases.values())  # au moins les week-ends
-    assert not app.metric
+    assert not metriques(app)
 
 
 def test_jour_ferie_jamais_propose(app):
@@ -594,7 +609,7 @@ def test_dates_choisies_sans_aucune_date_refuse(app):
     ouvrir_dates_choisies(app)
     cliquer_price(app, "form_ac")
     assert any("choisissez au moins une date" in e.value for e in app.error)
-    assert not app.metric
+    assert not metriques(app)
 
 
 
@@ -607,8 +622,7 @@ def test_bandeau_identite_du_sous_jacent(app):
 
 def test_bandeau_tous_les_champs_de_marche(app):
     libelles = [n.label for n in app.number_input if n.key.startswith("mkt_")]
-    assert libelles == ["Spot (EUR)", "Vol historique (%)", "Dividende continu (%)", "Taux EUR (%)",
-                        "Spread émetteur (bp)", "Marge (%)"]
+    assert libelles == ["Spot (EUR)", "Vol (%)", "Dividende (%)", "Taux EUR (%)", "Spread (bp)", "Marge (%)"]
     assert any("Dernier cours (différé)" in c.value or "Clôture du" in c.value for c in app.caption)
 
 
@@ -686,7 +700,7 @@ def test_cases_de_coupons_hors_du_formulaire(app):
     assert not [r for r in app.radio if r.key == "cpn_resoudre"]  # seulement avec un coupon conditionnel
     app.checkbox(key="cpn_ajout_conditionnel").check().run()
     assert app.slider(key="cpn_barriere") and app.radio(key="cpn_resoudre")
-    assert not app.metric  # aucun pricing lancé
+    assert not metriques(app)  # aucun pricing lancé
 
 
 def test_sans_coupon_participation_inchangee(app):
@@ -734,7 +748,7 @@ def test_trop_de_coupons_garantis_refuse(app):
     app.number_input(key="cpn_nb_garantis").set_value(8)  # maturité 5 ans, coupons annuels : 5 dates
     cliquer_price(app, "form_cpn")
     assert any("entre 0 et 5" in e.value for e in app.error)
-    assert not app.metric
+    assert not metriques(app)
 
 
 
@@ -753,7 +767,7 @@ def test_price_sans_sous_jacent_dit_quoi_faire(donnees_fictives):
     at = AppTest.from_file(APP, default_timeout=120).run()
     cliquer_price(at, "form_cpn")
     assert any("Choisissez un sous-jacent" in e.value for e in at.error)
-    assert not at.metric
+    assert not metriques(at)
 
 
 def test_pricing_avec_donnees_saisies_a_la_main(donnees_fictives):
@@ -775,3 +789,47 @@ def test_les_champs_se_remplissent_apres_le_choix(donnees_fictives):
     assert champ(at, "Spot").value == 50.0
     assert champ(at, "Vol").value == 25.0
     assert champ(at, "Dividende").value == 2.0
+
+
+# --- Étape 11b : interface compacte -------------------------------------------------------
+
+def test_css_compact_injecte(app):
+    styles = [m.value for m in app.markdown if m.value.startswith("<style>")]
+    assert len(styles) == 1
+    assert "padding-top" in styles[0] and ".grille-resultat" in styles[0]
+
+
+@pytest.mark.parametrize("formulaire, premier", [("form_cpn", "Participation au pair"),
+                                                 ("form_brc", "Coupon au pair"),
+                                                 ("form_ac", "Coupon au pair")])
+def test_resultats_en_grille_compacte_sans_st_metric(app, formulaire, premier):
+    cliquer_price(app, formulaire)
+    assert not app.metric  # plus de grosses métriques
+    resultats = metriques(app)
+    assert list(resultats)[0] == premier
+    assert "Delta" in resultats or formulaire == "form_brc"
+    assert len(resultats) >= 6
+
+
+def test_explications_en_infobulle(app):
+    cliquer_price(app, "form_cpn")
+    grille = next(m.value for m in app.markdown if 'class="grille-resultat"' in m.value)
+    assert 'title="Participation qui fait valoir la note 100 × (1 - marge)."' in grille
+    assert grille.count('title="') == len(metriques(app))
+
+
+def test_graphique_a_cote_du_resultat_et_calendrier_en_dessous(app):
+    """Grille et graphique côte à côte (mêmes colonnes) ; le calendrier reste en dessous, pleine largeur."""
+    cliquer_price(app, "form_ac")
+    elements = list(app.main)
+    types = [e.type for e in elements]
+    grille = next(i for i, e in enumerate(elements) if e.type == "markdown" and 'class="grille-resultat"' in e.value)
+    graphique = next(i for i, x in enumerate(types) if x in ("imgs", "image"))  # nom selon la version
+    calendrier = next(i for i, e in enumerate(elements) if e.type in ("arrow_data_frame", "dataframe")
+                      and "Événement" in e.value.columns)
+    assert grille < graphique < calendrier
+
+
+def test_libelles_courts_et_aide_en_infobulle(app):
+    vol = champ(app, "Vol (")
+    assert vol.label == "Vol (%)" and "historique" in vol.help
