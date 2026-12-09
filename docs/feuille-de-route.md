@@ -228,7 +228,7 @@ Remplacer le champ « durée du best strike en mois » par une logique de dates 
 - La date de strike devient la première date de fixing. Le calendrier d'observations suit la règle de la 9d : ancrage = max(dernière date de fixing, aujourd'hui + 14 jours).
 - Tests : l'exemple du 9 décembre → 9 février donne exactement 3 fixings ; un fixing qui tombe le 25 décembre à Paris est décalé au 28 ; aucune date au-delà de 12 mois ; mode quotidien = tous les jours de bourse de la période ; prix identique à l'ancien mode quand les fixings sont les mêmes.
 
-### 10c. Note à capital garanti : coupons garantis et coupons conditionnels
+### 10c. Note à capital garanti : coupons garantis et coupons conditionnels ✅ fait
 
 Ajouter des coupons à la note, sur un échéancier de fréquence choisie (annuel, semestriel, trimestriel) :
 

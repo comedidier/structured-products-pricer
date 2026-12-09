@@ -20,11 +20,26 @@ Point clé : le zéro-coupon est actualisé au taux de financement de l'émetteu
 (r + spread). La banque emprunte l'argent de l'investisseur et paie son propre
 coût de crédit. Plus ce taux est élevé, moins le zéro-coupon coûte cher,
 et plus il reste de budget pour acheter des options.
+
+Coupons (optionnels), sur un échéancier de `coupon_frequency` dates par an
+(tᵢ = i / fréquence, la dernière à maturité). Taux annuels : un coupon de
+période vaut nominal × taux / fréquence.
+  4. coupons garantis : les `n_guaranteed` premiers, versés quoi qu'il arrive.
+     Flux certains, actualisés à r + spread comme le zéro-coupon ;
+  5. coupons conditionnels (type Phoenix) aux dates suivantes : versés si
+     S(tᵢ) >= barrière × S0. Sans mémoire, chacun est un call digital
+     (formule fermée) ; avec mémoire, les coupons manqués sont rattrapés au
+     prochain coupon versé : le flux dépend du chemin, d'où un Monte Carlo.
+     Comme la jambe optionnelle, ils sont actualisés à r.
+Les coupons consomment du budget : on résout soit la participation (coupons
+fixés), soit le taux du coupon conditionnel (participation fixée).
 """
 
 from dataclasses import dataclass
 
 import numpy as np
+
+from scipy.stats import norm
 
 from pricer.black_scholes import bs_price
 from pricer.market import Market
@@ -38,6 +53,41 @@ class CapitalProtectedNote:
     protection: float = 1.0  # 1.0 = capital garanti à 100 %
     cap: float | None = None  # hausse max prise en compte (0.30 = +30 %) ; None = pas de cap
     notional: float = 100.0
+    coupon_frequency: int = 1  # dates de coupon par an : 1, 2 ou 4
+    guaranteed_coupon: float = 0.0  # taux annuel du coupon garanti (0.02 = 2 % par an)
+    n_guaranteed: int = 0  # nombre de coupons garantis : les N premiers de l'échéancier
+    conditional_coupon: float = 0.0  # taux annuel du coupon conditionnel ; 0 = pas de coupon conditionnel
+    coupon_barrier: float = 0.8  # barrière du coupon conditionnel, en % du niveau initial
+    memory: bool = False  # effet mémoire sur le coupon conditionnel
+    n_paths: int = 100_000  # Monte Carlo du coupon à mémoire
+    seed: int | None = 0  # seed fixe : prix reproductible (et greeks par bump sans bruit)
+
+    def __post_init__(self):
+        a_des_coupons = self.n_guaranteed > 0 or self.conditional_coupon > 0
+        if a_des_coupons and self.coupon_frequency not in (1, 2, 4):
+            raise ValueError("fréquence des coupons : 1 (annuel), 2 (semestriel) ou 4 (trimestriel)")
+        if a_des_coupons and abs(self.maturity * self.coupon_frequency
+                                 - round(self.maturity * self.coupon_frequency)) > 1e-9:
+            raise ValueError("la maturité doit tomber sur une date de coupon")
+        if not 0 <= self.n_guaranteed <= len(self.coupon_dates()):
+            raise ValueError(f"nombre de coupons garantis entre 0 et {len(self.coupon_dates())} "
+                             f"(nombre de dates de coupon)")
+        if self.guaranteed_coupon < 0 or self.conditional_coupon < 0:
+            raise ValueError("les taux de coupon doivent être positifs")
+        if self.coupon_barrier <= 0:
+            raise ValueError("la barrière du coupon conditionnel doit être positive")
+
+    # ------------------------------------------------------------------
+    # Échéancier des coupons
+    # ------------------------------------------------------------------
+    def coupon_dates(self):
+        """Dates de coupon en années (ex. 1, 2, ..., 5 en annuel) ; vide si fréquence nulle."""
+        n = round(self.maturity * self.coupon_frequency) if self.coupon_frequency else 0
+        return np.arange(1, n + 1) / self.coupon_frequency if n else np.array([])
+
+    def conditional_dates(self):
+        """Dates des coupons conditionnels : celles qui suivent les coupons garantis."""
+        return self.coupon_dates()[self.n_guaranteed:]
 
     # ------------------------------------------------------------------
     # Payoff
@@ -70,9 +120,69 @@ class CapitalProtectedNote:
         # On achète nominal / S0 options pour être exposé sur tout le nominal
         return self.notional / S0 * valeur
 
+    def guaranteed_coupons_value(self, market: Market):
+        """Coupons garantis : flux certains, actualisés au taux de financement (r + spread)."""
+        if self.n_guaranteed == 0 or self.guaranteed_coupon == 0:
+            return 0.0
+        t = self.coupon_dates()[:self.n_guaranteed]
+        funding_rate = market.rate + market.funding_spread
+        return self.notional * self.guaranteed_coupon / self.coupon_frequency * np.exp(-funding_rate * t).sum()
+
+    def conditional_value_per_rate(self, market: Market):
+        """
+        Valeur des coupons conditionnels pour un taux annuel de 100 % (la valeur est proportionnelle
+        au taux : prix = taux × cette valeur). Sans mémoire : formule fermée ; avec : Monte Carlo.
+        """
+        t = self.conditional_dates()
+        if len(t) == 0:
+            return 0.0
+        if self.memory:
+            return self.conditional_coupons_mc(market, coupon=1.0)[0]
+        # Call digital : versé si S(t) >= B × S0, probabilité risque-neutre N(d2)
+        d2 = (np.log(1 / self.coupon_barrier) + (market.rate - market.div_yield - market.vol ** 2 / 2) * t) \
+            / (market.vol * np.sqrt(t))
+        return self.notional / self.coupon_frequency * (np.exp(-market.rate * t) * norm.cdf(d2)).sum()
+
+    def conditional_coupons_value(self, market: Market):
+        """Valeur des coupons conditionnels (actualisés à r, comme la jambe optionnelle)."""
+        if self.conditional_coupon == 0:
+            return 0.0
+        return self.conditional_coupon * self.conditional_value_per_rate(market)
+
+    def conditional_coupons_mc(self, market: Market, coupon=None, n_paths=None, seed="defaut"):
+        """
+        Monte Carlo des coupons conditionnels, aux dates de coupon. Renvoie (valeur, erreur_standard).
+        Avec mémoire, un coupon versé rattrape les coupons conditionnels manqués depuis le dernier versé.
+        """
+        coupon = self.conditional_coupon if coupon is None else coupon
+        n_paths = n_paths or self.n_paths
+        seed = self.seed if seed == "defaut" else seed
+        dates = self.coupon_dates()
+        if len(dates) == 0 or self.n_guaranteed == len(dates):
+            return 0.0, 0.0
+        trajectoires = simulate_gbm(market.spot, market.rate, market.div_yield, market.vol,
+                                    dates[-1], n_steps=len(dates), n_paths=n_paths, seed=seed)
+        niveaux = trajectoires[:, 1 + self.n_guaranteed:] / market.spot  # aux dates conditionnelles
+        t = self.conditional_dates()
+        coupon_periode = self.notional * coupon / self.coupon_frequency
+        flux_actualises = np.zeros(n_paths)
+        en_attente = np.zeros(n_paths)  # coupons manqués (mémoire)
+        for i in range(len(t)):
+            au_dessus = niveaux[:, i] >= self.coupon_barrier
+            en_attente += 1
+            verses = np.where(au_dessus, en_attente if self.memory else 1.0, 0.0)
+            flux_actualises += verses * coupon_periode * np.exp(-market.rate * t[i])
+            en_attente = np.where(au_dessus | (not self.memory), 0.0, en_attente)
+        return flux_actualises.mean(), flux_actualises.std(ddof=1) / np.sqrt(n_paths)
+
+    def coupons_value(self, market: Market):
+        """Valeur de tous les coupons (garantis + conditionnels)."""
+        return self.guaranteed_coupons_value(market) + self.conditional_coupons_value(market)
+
     def price(self, market: Market):
-        """Prix de la note = zéro-coupon + participation × options."""
-        return self.zero_coupon_value(market) + self.participation * self.option_value_per_participation(market)
+        """Prix de la note = zéro-coupon + coupons + participation × options."""
+        return (self.zero_coupon_value(market) + self.coupons_value(market)
+                + self.participation * self.option_value_per_participation(market))
 
     # ------------------------------------------------------------------
     # Pricing Monte Carlo (pour vérifier la décomposition)
@@ -91,7 +201,7 @@ class CapitalProtectedNote:
         jambe_option = self.payoff(S_T, market.spot) - self.notional * self.protection
         actualisee = np.exp(-market.rate * self.maturity) * jambe_option
 
-        prix = self.zero_coupon_value(market) + actualisee.mean()
+        prix = self.zero_coupon_value(market) + self.coupons_value(market) + actualisee.mean()
         erreur_standard = actualisee.std(ddof=1) / np.sqrt(n_paths)
         return prix, erreur_standard
 
@@ -112,4 +222,25 @@ class CapitalProtectedNote:
                 "Le zéro-coupon coûte plus que le nominal : impossible de garantir "
                 "ce niveau de capital avec ces taux (cas des taux négatifs)."
             )
+        budget -= self.coupons_value(market)  # les coupons consomment du budget
+        if budget <= 0:
+            raise ValueError("Les coupons coûtent plus que le budget disponible : baissez leur taux "
+                             "ou leur nombre (la participation au pair serait négative).")
         return budget / self.option_value_per_participation(market)
+
+    def fair_conditional_coupon(self, market: Market, margin=0.0):
+        """
+        Taux annuel du coupon conditionnel qui fait valoir la note nominal × (1 - marge),
+        à participation fixée :
+            budget = nominal × (1 - marge) - zéro-coupon - coupons garantis - participation × options
+            taux   = budget / valeur des coupons conditionnels pour un taux de 100 %
+        """
+        if len(self.conditional_dates()) == 0:
+            raise ValueError("Pas de date de coupon conditionnel : tous les coupons sont garantis.")
+        budget = (self.notional * (1 - margin) - self.zero_coupon_value(market)
+                  - self.guaranteed_coupons_value(market)
+                  - self.participation * self.option_value_per_participation(market))
+        if budget <= 0:
+            raise ValueError("Pas de budget pour un coupon conditionnel : baissez la participation "
+                             "ou les coupons garantis.")
+        return budget / self.conditional_value_per_rate(market)

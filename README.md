@@ -9,6 +9,7 @@ Pricer de produits structurés en Python : formules fermées de Black-Scholes et
 - [x] Black-Scholes : prix des calls et des puts européens et greeks (avec dividendes continus)
 - [x] Moteur Monte Carlo (mouvement brownien géométrique) validé contre Black-Scholes
 - [x] Note à capital garanti (avec cap optionnel et participation au pair)
+- [x] Note à capital garanti : coupons garantis et coupon conditionnel (type Phoenix, avec ou sans mémoire)
 - [x] Reverse convertible à barrière (barrière quotidienne ou européenne, coupon au pair)
 - [x] Autocall Phoenix (coupons à mémoire)
 - [x] Pricing au pair (participation ou coupon qui fait valoir le produit 100 % moins la marge)
@@ -93,6 +94,13 @@ avec $p$ le niveau de protection, $\alpha$ la participation et $c$ le cap. Le z�
 ![Payoff note à capital garanti](images/payoff_capital_protected.png)
 
 Exemple (5 ans, r = 3 %, spread 50 bp, vol 20 %, marge 1 %) : participation au pair de 84 % sans cap, 141 % avec un cap à +40 %. Avec des taux à 0 %, la participation tombe à 12 % : c'est pourquoi ces produits avaient presque disparu pendant la période de taux bas.
+
+**Coupons** (optionnels), sur un échéancier annuel, semestriel ou trimestriel ; taux annuels, un coupon de période vaut nominal × taux / fréquence :
+
+- **coupons garantis** : les N premiers coupons, versés quoi qu'il arrive. Ce sont des flux certains, actualisés à r + spread comme le zéro-coupon ;
+- **coupon conditionnel (type Phoenix)** aux dates suivantes : versé si le sous-jacent est au-dessus de la barrière. Sans mémoire, chaque coupon est un call digital, en formule fermée : coupon × e^(−r tᵢ) × N(d2), avec d2 = [ln(1 / barrière) + (r − q − σ²/2) tᵢ] / (σ √tᵢ). Avec mémoire, un coupon versé rattrape les coupons manqués : le flux dépend du chemin, donc Monte Carlo (seed fixe, prix reproductible). Comme les options, ces coupons sont actualisés à r.
+
+Les coupons consomment du budget. On résout donc soit la **participation** (coupons fixés), soit le **taux du coupon conditionnel** (participation fixée) : les deux sont linéaires, `fair_participation` et `fair_conditional_coupon` divisent le budget restant par le coût d'une unité. Exemple sur Accor (5 ans, 2 coupons garantis de 1 %, puis coupon conditionnel à mémoire avec une barrière à 80 %, participation 30 %) : coupon conditionnel au pair de 3,8 % par an ; zéro-coupon 84,00 + options 6,98 + coupons garantis 1,90 + coupons conditionnels 6,12 = 99,00.
 
 ## Reverse convertible à barrière
 

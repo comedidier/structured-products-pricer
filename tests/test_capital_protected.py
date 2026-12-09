@@ -85,3 +85,108 @@ def test_capital_impossible_a_garantir_avec_taux_negatifs():
     note = CapitalProtectedNote(maturity=5)
     with pytest.raises(ValueError):
         note.fair_participation(replace(MKT, rate=-0.01))
+
+
+# --- Étape 10c : coupons garantis et coupons conditionnels -------------------------------------
+
+MKT_SPREAD = Market(spot=100.0, rate=0.03, div_yield=0.02, vol=0.20, funding_spread=0.01)
+
+
+def note_a_coupons(**kwargs):
+    parametres = dict(maturity=5, coupon_frequency=1, guaranteed_coupon=0.02, n_guaranteed=2,
+                      conditional_coupon=0.04, coupon_barrier=0.8)
+    return CapitalProtectedNote(**(parametres | kwargs))
+
+
+def test_sans_coupon_exactement_la_note_actuelle():
+    note = CapitalProtectedNote(maturity=5, participation=0.7, cap=0.5)
+    attendu = note.zero_coupon_value(MKT_SPREAD) + 0.7 * note.option_value_per_participation(MKT_SPREAD)
+    assert note.coupons_value(MKT_SPREAD) == 0.0
+    assert note.price(MKT_SPREAD) == attendu
+    # une fréquence choisie sans aucun coupon ne change rien
+    assert replace(note, coupon_frequency=4).price(MKT_SPREAD) == attendu
+
+
+def test_coupons_garantis_valeur_actualisee_exacte():
+    base = CapitalProtectedNote(maturity=4, participation=0.5)
+    avec = replace(base, coupon_frequency=2, guaranteed_coupon=0.03, n_guaranteed=3)
+    r = MKT_SPREAD.rate + MKT_SPREAD.funding_spread
+    flux = sum(100 * 0.03 / 2 * np.exp(-r * t) for t in (0.5, 1.0, 1.5))
+    assert avec.price(MKT_SPREAD) - base.price(MKT_SPREAD) == pytest.approx(flux, rel=1e-12)
+
+
+def test_coupons_tous_garantis():
+    note = CapitalProtectedNote(maturity=3, coupon_frequency=4, guaranteed_coupon=0.02, n_guaranteed=12)
+    assert len(note.coupon_dates()) == 12 and len(note.conditional_dates()) == 0
+    with pytest.raises(ValueError, match="tous les coupons sont garantis"):
+        note.fair_conditional_coupon(MKT_SPREAD)
+
+
+@pytest.mark.parametrize("frequence, garantis", [(1, 0), (4, 3), (2, 2)])
+def test_conditionnel_sans_memoire_formule_fermee_egale_monte_carlo(frequence, garantis):
+    note = note_a_coupons(coupon_frequency=frequence, n_guaranteed=garantis, memory=False)
+    ferme = note.conditional_coupons_value(MKT_SPREAD)
+    mc, erreur = note.conditional_coupons_mc(MKT_SPREAD, n_paths=200_000, seed=4)
+    assert ferme > 0
+    assert abs(ferme - mc) < 3 * erreur
+
+
+def test_memoire_superieure_ou_egale_sans_memoire():
+    sans = note_a_coupons(memory=False, coupon_barrier=1.0)
+    avec = replace(sans, memory=True)
+    v_sans, _ = sans.conditional_coupons_mc(MKT_SPREAD, seed=7)
+    v_avec, _ = avec.conditional_coupons_mc(MKT_SPREAD, seed=7)
+    assert v_avec >= v_sans
+    assert v_avec > v_sans + 0.1  # avec une barrière à 100 %, la mémoire vaut vraiment quelque chose
+    assert avec.price(MKT_SPREAD) > sans.price(MKT_SPREAD)
+
+
+def test_memoire_reproductible_avec_le_seed():
+    note = note_a_coupons(memory=True)
+    assert note.price(MKT_SPREAD) == note.price(MKT_SPREAD)
+
+
+def test_plus_de_coupons_garantis_participation_plus_basse():
+    participations = [note_a_coupons(n_guaranteed=n, conditional_coupon=0.0).fair_participation(MKT_SPREAD, 0.01)
+                      for n in range(0, 4)]
+    assert all(a > b for a, b in zip(participations, participations[1:]))
+
+
+def test_coupon_conditionnel_fait_baisser_la_participation():
+    sans = CapitalProtectedNote(maturity=5).fair_participation(MKT_SPREAD, 0.01)
+    avec = note_a_coupons(n_guaranteed=0).fair_participation(MKT_SPREAD, 0.01)
+    assert avec < sans
+
+
+def test_barriere_plus_haute_coupon_au_pair_plus_eleve():
+    coupons = [note_a_coupons(participation=0.3, coupon_barrier=b).fair_conditional_coupon(MKT_SPREAD, 0.01)
+               for b in (0.6, 0.8, 1.0)]
+    assert coupons[0] < coupons[1] < coupons[2]
+
+
+@pytest.mark.parametrize("memoire", [False, True])
+def test_au_pair_le_prix_vaut_100_moins_la_marge(memoire):
+    note = note_a_coupons(memory=memoire, coupon_frequency=2)
+    # Paramètre résolu : la participation
+    au_pair = replace(note, participation=note.fair_participation(MKT_SPREAD, 0.01))
+    assert au_pair.price(MKT_SPREAD) == pytest.approx(99.0)
+    # Paramètre résolu : le coupon conditionnel
+    note = replace(note, participation=0.3)
+    au_pair = replace(note, conditional_coupon=note.fair_conditional_coupon(MKT_SPREAD, 0.01))
+    assert au_pair.price(MKT_SPREAD) == pytest.approx(99.0)
+
+
+def test_coupons_trop_chers_refuses():
+    with pytest.raises(ValueError, match="Les coupons coûtent plus"):
+        note_a_coupons(guaranteed_coupon=0.10, n_guaranteed=5).fair_participation(MKT_SPREAD)
+    with pytest.raises(ValueError, match="Pas de budget"):
+        note_a_coupons(participation=2.0).fair_conditional_coupon(MKT_SPREAD)
+
+
+def test_parametres_de_coupon_invalides():
+    with pytest.raises(ValueError, match="entre 0 et 5"):
+        note_a_coupons(n_guaranteed=6)
+    with pytest.raises(ValueError, match="fréquence"):
+        note_a_coupons(coupon_frequency=3)
+    with pytest.raises(ValueError, match="date de coupon"):
+        note_a_coupons(maturity=2.5, coupon_frequency=1)

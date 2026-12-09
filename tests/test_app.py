@@ -649,3 +649,70 @@ def test_mensuel_par_defaut_deux_mois_trois_fixings(app):
     fixings = fixings_best_strike(fin, "monthly", calendrier_du_ticker("AC.PA"))
     assert len(fixings) == 3
     assert any(f"**3 fixing(s)** du {fixings[0]:%d/%m/%Y}" in c.value for c in app.caption)
+
+
+# --- Étape 10c : coupons de la note à capital garanti --------------------------------------
+
+def participation_au_pair(app):
+    cliquer_price(app, "form_cpn")
+    assert not app.error
+    return en_nombre(metrique(app, "Participation au pair"))
+
+
+def test_cases_de_coupons_hors_du_formulaire(app):
+    """Cocher une case fait apparaître les champs tout de suite, sans clic sur Price."""
+    assert not [n for n in app.number_input if n.key == "cpn_taux_garanti"]
+    app.checkbox(key="cpn_ajout_garantis").check().run()
+    assert app.number_input(key="cpn_taux_garanti") and app.number_input(key="cpn_nb_garantis")
+    assert not [r for r in app.radio if r.key == "cpn_resoudre"]  # seulement avec un coupon conditionnel
+    app.checkbox(key="cpn_ajout_conditionnel").check().run()
+    assert app.slider(key="cpn_barriere") and app.radio(key="cpn_resoudre")
+    assert not app.metric  # aucun pricing lancé
+
+
+def test_sans_coupon_participation_inchangee(app):
+    sans = participation_au_pair(app)
+    app.checkbox(key="cpn_ajout_garantis").check().run()
+    app.checkbox(key="cpn_ajout_garantis").uncheck().run()
+    assert participation_au_pair(app) == sans
+
+
+def test_coupons_garantis_baissent_la_participation(app):
+    sans = participation_au_pair(app)
+    app.checkbox(key="cpn_ajout_garantis").check().run()
+    avec_deux = participation_au_pair(app)
+    app.number_input(key="cpn_nb_garantis").set_value(4)  # champ du formulaire : pris au clic sur Price
+    avec_quatre = participation_au_pair(app)
+    assert sans > avec_deux > avec_quatre
+    assert metrique(app, "Coupons garantis")
+
+
+def test_resoudre_le_coupon_conditionnel(app):
+    app.checkbox(key="cpn_ajout_conditionnel").check().run()
+    app.radio(key="cpn_resoudre").set_value("Coupon conditionnel").run()
+    assert app.number_input(key="cpn_participation")
+    assert not [n for n in app.number_input if n.key == "cpn_taux_cond"]
+    cliquer_price(app, "form_cpn")
+    assert not app.error
+    coupon_80 = en_nombre(metrique(app, "Coupon conditionnel au pair").removesuffix(" / an"))
+    app.slider(key="cpn_barriere").set_value(100)
+    cliquer_price(app, "form_cpn")
+    coupon_100 = en_nombre(metrique(app, "Coupon conditionnel au pair").removesuffix(" / an"))
+    assert 0 < coupon_80 < coupon_100
+
+
+def test_coupon_a_memoire_en_monte_carlo(app):
+    app.checkbox(key="cpn_ajout_conditionnel").check().run()
+    app.checkbox(key="cpn_memoire").check()
+    cliquer_price(app, "form_cpn")
+    assert not app.error
+    assert any("Monte Carlo" in c.value and "coupon à mémoire" in c.value for c in app.caption)
+    assert metrique(app, "Coupons conditionnels")
+
+
+def test_trop_de_coupons_garantis_refuse(app):
+    app.checkbox(key="cpn_ajout_garantis").check().run()
+    app.number_input(key="cpn_nb_garantis").set_value(8)  # maturité 5 ans, coupons annuels : 5 dates
+    cliquer_price(app, "form_cpn")
+    assert any("entre 0 et 5" in e.value for e in app.error)
+    assert not app.metric

@@ -496,51 +496,126 @@ produit = st.radio("Produit", PRODUITS, horizontal=True, key="produit")
 # Produit 1 : note à capital garanti
 # ----------------------------------------------------------------------
 if produit == "Note à capital garanti":
+    # Cases HORS du formulaire : elles font apparaître des champs, qui doivent s'afficher tout de suite
+    o1, o2, o3 = st.columns(3)
+    garantis = o1.checkbox("Ajouter des coupons garantis", key="cpn_ajout_garantis",
+                           help="Les N premiers coupons de l'échéancier, versés quoi qu'il arrive.")
+    conditionnel = o2.checkbox("Ajouter un coupon conditionnel (type Phoenix)", key="cpn_ajout_conditionnel",
+                               help="Versé aux dates restantes si le sous-jacent est au-dessus de la barrière. "
+                                    "Avec des coupons garantis : les N premiers sont garantis, les suivants "
+                                    "conditionnels.")
+    a_resoudre = "Participation"
+    if conditionnel:
+        a_resoudre = o3.radio("Paramètre à résoudre", ["Participation", "Coupon conditionnel"], horizontal=True,
+                              key="cpn_resoudre",
+                              help="Les coupons consomment du budget : on résout soit la participation (coupons "
+                                   "fixés), soit le taux du coupon conditionnel (participation fixée).")
+    resoudre_coupon = a_resoudre == "Coupon conditionnel"
+
     with st.form("form_cpn"):
         c1, c2, c3 = st.columns(3)
         maturite = c1.slider("Maturité (années)", 1, 10, 5, key="cpn_mat")
         protection = c2.slider("Protection du capital (%)", 80, 100, 100, key="cpn_prot") / 100
         cap = c3.number_input("Cap (hausse max, %)", 5, 200, value=None, step=5, key="cpn_cap",
                               placeholder="pas de cap", help="Laisser vide pour une note sans cap.")
+        frequence_coupons, taux_garanti, nb_garantis = 1, 0.0, 0
+        taux_conditionnel, barriere_coupon, memoire, participation_fixee = 0.0, 0.8, False, None
+        if garantis or conditionnel:
+            k1, k2, k3, k4, k5 = st.columns(5)
+            frequence_coupons = {"Annuels": 1, "Semestriels": 2, "Trimestriels": 4}[k1.selectbox(
+                "Coupons", ["Annuels", "Semestriels", "Trimestriels"], key="cpn_freq",
+                help="Échéancier des coupons ; le dernier tombe à maturité.")]
+            if garantis:
+                taux_garanti = k2.number_input("Coupon garanti (% par an)", 0.0, 20.0, 1.0, 0.25,
+                                               key="cpn_taux_garanti") / 100
+                nb_garantis = k3.number_input("Nombre de coupons garantis", 1, 40, 2, 1, key="cpn_nb_garantis",
+                                              help="Les N premiers coupons de l'échéancier.")
+            if conditionnel:
+                if resoudre_coupon:
+                    participation_fixee = k4.number_input("Participation (%)", 0.0, 200.0, 30.0, 5.0,
+                                                          key="cpn_participation") / 100
+                else:
+                    taux_conditionnel = k4.number_input("Coupon conditionnel (% par an)", 0.0, 30.0, 3.0, 0.25,
+                                                        key="cpn_taux_cond") / 100
+                barriere_coupon = k5.slider("Barrière de coupon (%)", 40, 120, 80, 5, key="cpn_barriere") / 100
+                memoire = k5.checkbox("Effet mémoire", value=False, key="cpn_memoire",
+                                      help="Un coupon versé rattrape les coupons conditionnels manqués. "
+                                           "Pricé par Monte Carlo (le flux dépend du chemin).")
         price = st.form_submit_button("Price", type="primary", use_container_width=True)
     zone_resultat = st.container()  # résultat (ou message d'erreur), sous le formulaire
 
     if price:
         cap = None if cap is None else cap / 100
         marche, source_taux = construire_marche(saisie, maturite)
-        note = CapitalProtectedNote(maturity=maturite, protection=protection, cap=cap)
         try:
-            participation = note.fair_participation(marche, saisie["marge"])
+            note = CapitalProtectedNote(
+                maturity=maturite, protection=protection, cap=cap, coupon_frequency=frequence_coupons,
+                guaranteed_coupon=taux_garanti, n_guaranteed=int(nb_garantis),
+                conditional_coupon=taux_conditionnel if conditionnel else 0.0, coupon_barrier=barriere_coupon,
+                memory=memoire, n_paths=N_PATHS)
+            if resoudre_coupon:
+                note.participation = participation_fixee
+                note.conditional_coupon = note.fair_conditional_coupon(marche, saisie["marge"])
+            else:
+                note.participation = note.fair_participation(marche, saisie["marge"])
         except ValueError as erreur:
             st.session_state["res_cpn"] = None
             zone_resultat.error(str(erreur))
         else:
-            note.participation = participation
+            participation = note.participation
             S = marche.spot
-            # Greeks : seule la jambe optionnelle dépend du spot et de la vol.
-            # Elle vaut participation × (nominal / S) × (call ATM - call au cap).
+            # Greeks de la jambe optionnelle (formules fermées) : participation × (nominal / S) × (call ATM - call au cap)
             params = (S, maturite, marche.rate, marche.div_yield, marche.vol)
             g = bs_greeks(S, S, *params[1:], "call")
             if cap is not None:
                 g_cap = bs_greeks(S, S * (1 + cap), *params[1:], "call")
                 g = {k: g[k] - g_cap[k] for k in g}
             quantite = participation * note.notional / S
+            delta = quantite * g["delta"] * S * 0.01
+            gamma = quantite * g["gamma"] * (S * 0.01) ** 2
+            vega = quantite * g["vega"]
+            if note.conditional_coupon > 0:
+                # Coupons conditionnels : greeks par bump (seed fixe pour le Monte Carlo à mémoire).
+                # Les coupons garantis ne dépendent ni du spot ni de la vol.
+                v = note.conditional_coupons_value
+                haut, bas, centre = v(replace(marche, spot=S * 1.01)), v(replace(marche, spot=S * 0.99)), v(marche)
+                delta += (haut - bas) / 2
+                gamma += haut - 2 * centre + bas
+                vega += (v(replace(marche, vol=marche.vol + 0.01)) - v(replace(marche, vol=marche.vol - 0.01))) / 2
             perfs = np.linspace(0.4, 2.0, 400)
-            st.session_state["res_cpn"] = entete_resultat(marche, source_taux, saisie["marge"],
-                                                          "formules fermées Black-Scholes") | {
-                "prix": [
-                    ("Participation au pair", pct(participation), "Participation qui fait valoir la note 100 × (1 - marge)."),
-                    ("Zéro-coupon", nombre(note.zero_coupon_value(marche)), "Jambe garantie, actualisée à taux + spread."),
-                    ("Options", nombre(participation * note.option_value_per_participation(marche)),
-                     "Coût du call (ou call spread) pour la participation au pair."),
-                ],
+            methode = "formules fermées Black-Scholes" + (
+                f" + Monte Carlo ({N_PATHS:,} trajectoires) pour le coupon à mémoire".replace(",", " ")
+                if note.memory and note.conditional_coupon > 0 else "")
+            prix = [
+                ("Coupon conditionnel au pair", f"{pct(note.conditional_coupon)} / an",
+                 "Taux annuel du coupon conditionnel qui fait valoir la note 100 × (1 - marge), "
+                 f"à participation fixée ({pct(participation)}).") if resoudre_coupon else
+                ("Participation au pair", pct(participation), "Participation qui fait valoir la note 100 × (1 - marge)."),
+                ("Zéro-coupon", nombre(note.zero_coupon_value(marche)), "Jambe garantie, actualisée à taux + spread."),
+                ("Options", nombre(participation * note.option_value_per_participation(marche)),
+                 "Coût du call (ou call spread) pour la participation" + (" au pair." if not resoudre_coupon else ".")),
+            ]
+            stats = []
+            if garantis or conditionnel:
+                n_dates = len(note.coupon_dates())
+                stats = [
+                    ("Coupons garantis", nombre(note.guaranteed_coupons_value(marche)),
+                     f"{note.n_guaranteed} coupon(s) de {pct(note.guaranteed_coupon)} par an, "
+                     "actualisés à taux + spread."),
+                    ("Coupons conditionnels", nombre(note.conditional_coupons_value(marche)),
+                     f"{len(note.conditional_dates())} date(s), barrière {pct(note.coupon_barrier)}"
+                     + (", avec mémoire" if note.memory else ", sans mémoire") + ", actualisés à taux."),
+                    ("Dates de coupon", str(n_dates), f"{n_dates} dates sur {maturite} an(s)."),
+                ]
+            st.session_state["res_cpn"] = entete_resultat(marche, source_taux, saisie["marge"], methode) | {
+                "prix": prix,
                 "greeks": [
-                    ("Delta", nombre(quantite * g["delta"] * S * 0.01, 3), "Variation du prix pour +1 % de spot."),
-                    ("Gamma", nombre(quantite * g["gamma"] * (S * 0.01) ** 2, 4), "Variation du delta pour +1 % de spot."),
-                    ("Vega", nombre(quantite * g["vega"], 3), "Variation du prix pour +1 point de vol."),
+                    ("Delta", nombre(delta, 3), "Variation du prix pour +1 % de spot."),
+                    ("Gamma", nombre(gamma, 4), "Variation du delta pour +1 % de spot."),
+                    ("Vega", nombre(vega, 3), "Variation du prix pour +1 point de vol."),
                 ],
-                "stats": [],
-                "graphique": payoff_chart(perfs, [(note.payoff(perfs * S, S), "Note", "-")],
+                "stats": stats,
+                "graphique": payoff_chart(perfs, [(note.payoff(perfs * S, S), "Note (hors coupons)", "-")],
                                           [(1 + cap, "cap")] if cap is not None else [], "Payoff à maturité"),
             }
 
