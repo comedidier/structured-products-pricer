@@ -14,7 +14,7 @@ from scipy.stats import norm
 
 from pricer.barriers import european_down_and_in_put
 from pricer.market import Market
-from pricer.products.autocall import PhoenixAutocall
+from pricer.products.autocall import PhoenixAutocall, step_down_barriers
 
 MKT = Market(spot=100.0, rate=0.03, div_yield=0.02, vol=0.20, funding_spread=0.005)
 TAUX_ZERO = Market(spot=100.0, rate=0.0, div_yield=0.0, vol=0.20)  # pas d'actualisation : calculs à la main faciles
@@ -143,3 +143,90 @@ def test_maturite_entiere_ou_decimale():
     b = PhoenixAutocall(maturity=5.0).risk_stats(MKT, n_paths=20_000)
     assert a["duree_de_vie_moyenne"] == pytest.approx(b["duree_de_vie_moyenne"])
     assert a["proba_rappel_par_date"][0.25] == pytest.approx(b["proba_rappel_par_date"][0.25])
+
+
+
+# --- Période de non-rappel et barrière dégressive (step-down) ------------------------
+
+def test_non_rappel_a_la_main():
+    """
+    Non-rappel sur les 2 premières dates : 105 % au 1er trimestre ne rappelle pas
+    (mais le coupon est payé), le rappel n'a lieu qu'à la 3e date.
+    """
+    produit = replace(AC, no_call_periods=2)
+    assert pv(produit, 1.05, 1.10, 1.02, 0.0) == pytest.approx(2 + 2 + (2 + 100))
+
+
+def test_non_rappel_coupons_toujours_observes():
+    """Pendant le non-rappel, les coupons et l'effet mémoire fonctionnent normalement."""
+    produit = replace(AC, no_call_periods=3)
+    assert pv(produit, 0.65, 1.20, 0.75, 0.72) == pytest.approx(2 * 2 + 2 + (2 + 100))
+
+
+def test_non_rappel_proba_de_rappel_nulle():
+    """Avec 4 dates de non-rappel, la probabilité de rappel aux 4 premières dates vaut exactement 0."""
+    produit = PhoenixAutocall(maturity=5, observation_frequency=4, no_call_periods=4)
+    proba = produit.risk_stats(MKT, n_paths=20_000)["proba_rappel_par_date"]
+    dates = list(proba)
+    assert all(proba[t] == 0.0 for t in dates[:4])
+    assert proba[dates[4]] > 0  # le rappel redevient possible à la 5e date
+
+
+def test_tout_en_non_rappel_egal_barriere_infinie():
+    """Si toutes les dates sont en non-rappel : exactement le produit avec une barrière infinie."""
+    produit = PhoenixAutocall(maturity=3, observation_frequency=4, coupon=0.07)
+    perfs = produit.simulate_perfs(MKT, n_paths=20_000, seed=1)
+    tout_bloque = replace(produit, no_call_periods=12).cash_flows(perfs, MKT)["pv"]
+    barriere_infinie = replace(produit, autocall_barrier=np.inf).cash_flows(perfs, MKT)["pv"]
+    np.testing.assert_array_equal(tout_bloque, barriere_infinie)
+
+
+def test_non_rappel_allonge_la_vie_et_baisse_le_coupon():
+    """
+    Sans rappel possible au début, le produit vit plus longtemps : il verse plus de coupons
+    en moyenne. Pour rester au pair, chaque coupon peut donc être plus petit, même si le
+    risque de perte augmente (mesuré : 7,1 % -> 6,5 % avec 1 an de non-rappel).
+    """
+    base = PhoenixAutocall(maturity=5)
+    non_rappel = replace(base, no_call_periods=4)
+    assert (non_rappel.risk_stats(MKT, n_paths=50_000)["duree_de_vie_moyenne"]
+            > base.risk_stats(MKT, n_paths=50_000)["duree_de_vie_moyenne"])
+    assert non_rappel.fair_coupon(MKT, n_paths=50_000) < base.fair_coupon(MKT, n_paths=50_000)
+
+
+def test_step_down_constant_egal_barriere_fixe():
+    """Une liste de niveaux tous à 100 % donne exactement le même prix que la barrière fixe."""
+    fixe = PhoenixAutocall(maturity=5, observation_frequency=4)
+    liste = replace(fixe, autocall_barrier=[1.0] * 20)
+    assert liste.price_mc(MKT, n_paths=20_000, seed=3)[0] == fixe.price_mc(MKT, n_paths=20_000, seed=3)[0]
+
+
+def test_niveaux_du_step_down():
+    dates = PhoenixAutocall(maturity=3, observation_frequency=2).observation_dates()  # 0.5, 1, ..., 3
+    assert step_down_barriers(dates, 1.00, 0.02) == pytest.approx([1.00, 1.00, 0.98, 0.98, 0.96, 0.96])
+
+
+def test_step_down_rappelle_plus_souvent():
+    """Une barrière qui descend est plus facile à franchir : rappel plus probable."""
+    fixe = PhoenixAutocall(maturity=5)
+    degressive = replace(fixe, autocall_barrier=step_down_barriers(fixe.observation_dates(), 1.00, 0.05))
+    assert (degressive.risk_stats(MKT, n_paths=20_000)["proba_rappel_total"]
+            > fixe.risk_stats(MKT, n_paths=20_000)["proba_rappel_total"])
+
+
+def test_step_down_a_la_main():
+    """Barrière 100 %, 90 %, 80 % : 85 % rappelle à la 3e date seulement."""
+    produit = replace(AC, autocall_barrier=[1.0, 0.9, 0.8, 0.7])
+    assert pv(produit, 0.85, 0.85, 0.85, 0.0) == pytest.approx(2 + 2 + (2 + 100))
+
+
+def test_niveaux_avec_non_rappel():
+    produit = replace(AC, autocall_barrier=[1.0, 0.95, 0.9, 0.85], no_call_periods=2)
+    assert produit.autocall_levels().tolist() == [np.inf, np.inf, 0.9, 0.85]
+
+
+def test_validation_des_parametres():
+    with pytest.raises(ValueError, match="un niveau par date"):
+        PhoenixAutocall(maturity=1, observation_frequency=4, autocall_barrier=[1.0, 0.95])
+    with pytest.raises(ValueError, match="non-rappel"):
+        PhoenixAutocall(no_call_periods=-1)

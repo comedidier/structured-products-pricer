@@ -17,6 +17,7 @@ Pricer de produits structurés en Python : formules fermées de Black-Scholes et
 - [x] Données de marché automatiques sur les actions du CAC 40 (Yahoo Finance, courbe des taux BCE)
 - [x] Recherche de n'importe quelle action par nom ou ticker, avec sa devise de cotation
 - [x] Spot au dernier cours disponible (différé), avec son horodatage
+- [x] Autocall : période de non-rappel et barrière de rappel dégressive (step-down), avec calendrier de rappel
 
 ## Application
 
@@ -154,4 +155,3 @@ demo.py                # démo et graphique de convergence
 - **Une seule courbe de taux, en euros** : pour une action cotée dans une autre devise (USD, GBP, CHF...), l'application le signale et il faut saisir le taux de cette devise à la main.
 - Données Yahoo Finance gratuites, sans garantie : cours **différés** (environ 15 minutes), parfois manquants ou corrigés après coup.
 - Un seul sous-jacent : les produits worst-of sur panier nécessiteront une simulation corrélée.
-- Autocall : pas de barrière de rappel dégressive (step-down) ni de période de non-rappel pour l'instant.

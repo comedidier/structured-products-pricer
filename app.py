@@ -20,6 +20,7 @@ import streamlit as st
 from pricer import Market, CapitalProtectedNote, BarrierReverseConvertible, PhoenixAutocall
 from pricer import market_data
 from pricer.black_scholes import bs_greeks
+from pricer.products.autocall import step_down_barriers
 from pricer.data.cac40 import CAC40
 
 N_PATHS = 50_000  # trajectoires Monte Carlo (compromis précision / vitesse)
@@ -78,6 +79,27 @@ def payoff_chart(perfs, courbes, barrieres, titre):
     ax.set_ylabel("Remboursement (nominal 100)")
     ax.set_title(titre)
     ax.legend(fontsize=8, loc="lower right")
+    ax.grid(alpha=0.3)
+    fig.tight_layout()
+    return fig
+
+
+def calendrier_rappel_chart(dates, niveaux, barriere_coupon, protection):
+    """Barrière de rappel à chaque date d'observation (zone grisée = période de non-rappel)."""
+    fig, ax = plt.subplots(figsize=(7, 2.8))
+    rappel_possible = np.isfinite(niveaux)
+    rappel_possible[-1] = False  # pas de rappel à maturité
+    if (~rappel_possible[:-1]).any():
+        fin_non_rappel = dates[np.argmax(rappel_possible)] if rappel_possible.any() else dates[-1]
+        ax.axvspan(0, fin_non_rappel - 0.5 / len(dates), color="grey", alpha=0.15, label="Non-rappel")
+    ax.plot(dates[rappel_possible], 100 * niveaux[rappel_possible], "o-", label="Barrière de rappel")
+    ax.axhline(100 * barriere_coupon, color="tab:green", linestyle="--", linewidth=1, label="Barrière de coupon")
+    ax.axhline(100 * protection, color="tab:red", linestyle=":", linewidth=1, label="Protection (à maturité)")
+    ax.set_xlim(0, dates[-1] + 0.1)
+    ax.set_xlabel("Date d'observation (années)")
+    ax.set_ylabel("% du niveau initial")
+    ax.set_title("Calendrier de rappel")
+    ax.legend(fontsize=7, loc="lower left")
     ax.grid(alpha=0.3)
     fig.tight_layout()
     return fig
@@ -281,6 +303,8 @@ def afficher_resultat(cle):
         if resultat["stats"]:
             ligne_de_metriques(resultat["stats"])
         st.pyplot(resultat["graphique"])
+        if resultat.get("graphique2") is not None:
+            st.pyplot(resultat["graphique2"])
 
 
 def entete_resultat(marche, source_taux, marge, methode):
@@ -413,6 +437,14 @@ if produit == "Autocall Phoenix":
         maturite = c1.slider("Maturité (années)", 1, 10, 5, key="ac_mat")
         frequence = c2.selectbox("Observations", ["Trimestrielles", "Semestrielles", "Annuelles"], key="ac_freq")
         rappel = st.slider("Barrière de rappel (%)", 70, 120, 100, 5, key="ac_rappel") / 100
+        c3, c4 = st.columns(2)
+        non_rappel = c3.number_input(
+            "Non-rappel (dates)", 0, 40, 0, 1, key="ac_non_rappel",
+            help="Pas de rappel aux N premières dates d'observation ; les coupons restent observés. "
+                 "Ex : 4 dates trimestrielles = 1 an de non-rappel.")
+        step_down = c4.number_input(
+            "Step-down (pts/an)", 0.0, 10.0, 0.0, 0.5, key="ac_step_down",
+            help="La barrière de rappel baisse de X points chaque année : ex. 100 %, 98 %, 96 %... pour 2 points.")
         barriere_coupon = st.slider("Barrière de coupon (%)", 40, 100, 70, 5, key="ac_coupon") / 100
         protection = st.slider("Barrière de protection (%)", 30, 100, 60, 5, key="ac_prot") / 100
         memoire = st.checkbox("Effet mémoire", value=True, key="ac_mem")
@@ -421,9 +453,14 @@ if produit == "Autocall Phoenix":
     if price:
         marche, source_taux = construire_marche(saisie, maturite)
         frequence_par_an = {"Trimestrielles": 4, "Semestrielles": 2, "Annuelles": 1}[frequence]
+        dates = np.arange(1, maturite * frequence_par_an + 1) / frequence_par_an
+        barriere_rappel = rappel if step_down == 0 else step_down_barriers(dates, rappel, step_down / 100)
         ac = PhoenixAutocall(maturity=maturite, observation_frequency=frequence_par_an,
-                             autocall_barrier=rappel, coupon_barrier=barriere_coupon,
-                             protection_barrier=protection, memory=memoire)
+                             autocall_barrier=barriere_rappel, coupon_barrier=barriere_coupon,
+                             protection_barrier=protection, memory=memoire, no_call_periods=int(non_rappel))
+        niveaux = ac.autocall_levels()
+        dates_rappel = dates[:-1][np.isfinite(niveaux[:-1])]  # dates où le rappel est possible
+        premier_rappel = (f"{nombre(dates_rappel[0], 2)} an" if len(dates_rappel) else "jamais")
         ac.coupon = ac.fair_coupon(marche, saisie["marge"], n_paths=N_PATHS)
         greeks = ac.greeks(marche, n_paths=N_PATHS)
         stats = ac.risk_stats(marche, n_paths=N_PATHS)
@@ -445,11 +482,13 @@ if produit == "Autocall Phoenix":
             "stats": [
                 ("Perte en capital", pct(stats["proba_perte_en_capital"], 1), "Probabilité risque-neutre."),
                 ("Remboursement si perte", nombre(stats["remboursement_moyen_si_perte"]), "Moyenne, à maturité."),
+                ("Premier rappel possible", premier_rappel, "Première date d'observation où le rappel est possible."),
             ],
             "graphique": payoff_chart(
                 perfs, [(remboursement + dernier_coupon, "Remboursement + dernier coupon", "-")],
                 [(protection, "protection"), (barriere_coupon, "coupon")],
                 "À maturité, si le produit n'a pas été rappelé (hors coupons mémorisés)"),
+            "graphique2": calendrier_rappel_chart(dates, niveaux, barriere_coupon, protection),
         }
 
     with col_resultat:

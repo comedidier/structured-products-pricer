@@ -26,7 +26,7 @@ Les étapes sont classées de la plus simple à la plus avancée.
 - La vol historique et les dividendes restent calculés sur les **clôtures**.
 - À savoir : dans une vraie banque, le strike d'un produit est fixé sur le **cours de clôture officiel de la date de strike**. Le dernier cours sert au pricing indicatif en cours de séance.
 
-## Étape 3 : période de non-rappel (autocall)
+## Étape 3 : période de non-rappel (autocall) ✅ fait
 
 - Nouveau paramètre `no_call_periods: int = 0` : pas de rappel automatique aux N premières dates d'observation.
 - Pendant cette période, les coupons Phoenix restent observés normalement. Seul le rappel est désactivé.

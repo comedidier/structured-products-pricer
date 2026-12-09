@@ -10,6 +10,8 @@ sous-jacent à son niveau initial :
      aux dates précédentes.
   2. Rappel anticipé (autocall) : si perf >= barrière de rappel (ex : 100 %),
      le produit s'arrête et l'investisseur récupère 100 (+ le coupon du jour).
+     Options : une période de non-rappel (pas de rappel aux N premières dates,
+     les coupons restent observés) et une barrière de rappel dégressive (step-down).
   3. À maturité, si le produit n'a jamais été rappelé :
        - perf >= barrière de protection (ex : 60 %) : il récupère 100 ;
        - sinon : il récupère 100 × perf (il subit toute la baisse depuis 100).
@@ -36,21 +38,40 @@ class PhoenixAutocall:
     maturity: float = 5.0  # en années
     coupon: float = 0.08  # coupon annuel (0.08 = 8 % par an)
     observation_frequency: int = 4  # observations par an (4 = trimestriel)
-    autocall_barrier: float = 1.00  # barrière de rappel anticipé
+    # Barrière de rappel : un niveau (1.00 = 100 %) ou une liste, un niveau par date
+    # d'observation (barrière dégressive, « step-down »). Le niveau de la dernière date
+    # n'est pas utilisé : à maturité, il n'y a plus de rappel, seulement la protection.
+    autocall_barrier: float | list[float] = 1.00
     coupon_barrier: float = 0.70  # barrière de versement du coupon
     protection_barrier: float = 0.60  # barrière de protection du capital (à maturité)
     memory: bool = True  # effet mémoire sur les coupons
     notional: float = 100.0
+    no_call_periods: int = 0  # pas de rappel aux N premières dates d'observation
 
     def __post_init__(self):
         n = self.maturity * self.observation_frequency
         if abs(n - round(n)) > 1e-9:
             raise ValueError("maturité × fréquence d'observation doit être un nombre entier")
+        if not np.isscalar(self.autocall_barrier) and len(self.autocall_barrier) != round(n):
+            raise ValueError(f"la barrière de rappel doit avoir un niveau par date d'observation "
+                             f"({round(n)} dates), pas {len(self.autocall_barrier)}")
+        if self.no_call_periods < 0:
+            raise ValueError("le nombre de dates de non-rappel doit être positif ou nul")
 
     def observation_dates(self):
         """Dates d'observation en années (ex : 0.25, 0.5, ..., 5.0)."""
         n = round(self.maturity * self.observation_frequency)
         return np.arange(1, n + 1) / self.observation_frequency
+
+    def autocall_levels(self):
+        """
+        Barrière de rappel à chaque date d'observation.
+        Pendant la période de non-rappel, la barrière est infinie : le rappel est impossible.
+        """
+        n = len(self.observation_dates())
+        niveaux = np.broadcast_to(np.asarray(self.autocall_barrier, dtype=float), (n,)).copy()
+        niveaux[:self.no_call_periods] = np.inf
+        return niveaux
 
     # ------------------------------------------------------------------
     # Le cœur du produit : les flux sur chaque trajectoire
@@ -70,6 +91,7 @@ class PhoenixAutocall:
         n_paths = perfs.shape[0]
         dates = self.observation_dates()
         coupon_periode = self.notional * self.coupon / self.observation_frequency
+        barrieres_rappel = self.autocall_levels()
         funding_rate = market.rate + market.funding_spread
 
         vivant = np.ones(n_paths, dtype=bool)  # le produit n'a pas encore été rappelé
@@ -94,7 +116,7 @@ class PhoenixAutocall:
 
             if not derniere_date:
                 # 2. Rappel anticipé
-                rappel = vivant & (perf >= self.autocall_barrier)
+                rappel = vivant & (perf >= barrieres_rappel[i])
                 pv += np.where(rappel, self.notional * df, 0.0)
                 fin[rappel] = t
                 vivant &= ~rappel
@@ -187,3 +209,14 @@ class PhoenixAutocall:
             "proba_perte_en_capital": en_perte.mean(),
             "remboursement_moyen_si_perte": final[en_perte].mean() if en_perte.any() else np.nan,
         }
+
+
+def step_down_barriers(dates, initial=1.00, step_per_year=0.0):
+    """
+    Barrière de rappel dégressive (step-down) : un niveau par date d'observation.
+
+    Le niveau baisse de `step_per_year` chaque année : ex. 100 % la 1re année,
+    98 % la 2e, 96 % la 3e... pour initial = 1.00 et step_per_year = 0.02.
+    """
+    annee = np.ceil(np.asarray(dates) - 1e-9) - 1  # 0 pour la 1re année, 1 pour la 2e...
+    return list(initial - step_per_year * annee)

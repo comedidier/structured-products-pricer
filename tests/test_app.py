@@ -192,3 +192,14 @@ def test_affichage_du_dernier_cours_differe(app, monkeypatch):
 def test_affichage_si_seulement_la_cloture(app):
     lignes = app.dataframe[0].value["Paramètre"].tolist()
     assert "Spot — dernière clôture" in lignes
+
+
+def test_autocall_non_rappel_et_step_down(app):
+    """Non-rappel d'un an et step-down : premier rappel à 1,25 an, pas d'erreur, coupon cohérent."""
+    cliquer_price(app, "form_ac")
+    coupon_simple = en_nombre(metrique(app, "Coupon au pair"))
+    app.number_input(key="ac_non_rappel").set_value(4)
+    app.number_input(key="ac_step_down").set_value(2.0)
+    cliquer_price(app, "form_ac")
+    assert metrique(app, "Premier rappel possible") == "1,25 an"
+    assert 0 < en_nombre(metrique(app, "Coupon au pair")) != coupon_simple
