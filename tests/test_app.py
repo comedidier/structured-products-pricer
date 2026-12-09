@@ -496,3 +496,62 @@ def test_barriere_finale_au_dessus_du_rappel_refusee(app):
     cliquer_price(app, "form_ac")
     assert any("barrière finale" in e.value and "plus basse" in e.value for e in app.error)
     assert not app.metric
+
+
+
+# --- Étape 9e : jours de bourse et dates de best strike choisies ---------------------------
+
+def ouvrir_dates_choisies(app, best_strike="1 mois"):
+    app.radio(key="produit").set_value("Autocall").run()
+    app.selectbox(key="ac_best_strike").set_value(best_strike).run()
+    app.selectbox(key="ac_lookback_freq").set_value("Dates choisies").run()
+
+
+def cases_de_fixing(app):
+    """{date: case à cocher} du calendrier des dates choisies."""
+    from datetime import date
+    return {date.fromisoformat(c.key.rsplit("_", 1)[1]): c for c in app.checkbox
+            if c.key and c.key.startswith("ac_fixing_XPAR_")}
+
+
+def test_calendrier_des_dates_choisies_sans_clic_sur_price(app):
+    """Le calendrier apparaît tout de suite ; les jours de fermeture de la bourse sont grisés."""
+    from pricer.calendars import calendrier_du_ticker
+    ouvrir_dates_choisies(app)
+    cases = cases_de_fixing(app)
+    assert len(cases) >= 28  # un mois de jours, du lendemain du strike à strike + 1 mois
+    paris = calendrier_du_ticker("AC.PA")
+    for jour, case in cases.items():
+        assert case.disabled == (not paris.est_ouvert(jour))  # fermé <=> impossible à cocher
+    assert any(c.disabled for c in cases.values())  # au moins les week-ends
+    assert not app.metric
+
+
+def test_jour_ferie_jamais_propose(app):
+    """Si Noël (fermé à Paris) est dans la période, sa case est grisée."""
+    from datetime import date
+    ouvrir_dates_choisies(app, "6 mois")
+    cases = cases_de_fixing(app)
+    noels = [j for j in cases if (j.month, j.day) in ((12, 25), (1, 1), (5, 1)) and j.weekday() < 5]
+    assert all(cases[j].disabled for j in noels)
+
+
+def test_pricing_avec_dates_choisies(app):
+    ouvrir_dates_choisies(app)
+    ouvertes = sorted(j for j, c in cases_de_fixing(app).items() if not c.disabled)
+    for jour in (ouvertes[2], ouvertes[10]):
+        cases_de_fixing(app)[jour].check().run()
+    cliquer_price(app, "form_ac")
+    assert any("best strike 1 mois (2 dates choisies)" in c.value
+               and f"calendrier à partir du" in c.value for c in app.caption)
+    calendrier = next(d.value for d in app.dataframe if "Événement" in d.value.columns)
+    fixings = calendrier[calendrier["Événement"] == "Fixing best strike"]["Date"].tolist()
+    assert fixings == [f"{ouvertes[2]:%d/%m/%Y}", f"{ouvertes[10]:%d/%m/%Y}"]
+    assert any("Euronext Paris (XPAR)" in c.value for c in app.caption)
+
+
+def test_dates_choisies_sans_aucune_date_refuse(app):
+    ouvrir_dates_choisies(app)
+    cliquer_price(app, "form_ac")
+    assert any("cochez au moins une date" in e.value for e in app.error)
+    assert not app.metric

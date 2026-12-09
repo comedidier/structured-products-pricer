@@ -11,7 +11,7 @@ Fonctionnement :
      et les paramètres du produit ; le calcul ne se lance qu'au clic sur « Price ».
 """
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 import matplotlib.pyplot as plt
 from dataclasses import replace
@@ -23,7 +23,9 @@ from pricer import Market, CapitalProtectedNote, BarrierReverseConvertible
 from pricer import market_data
 from pricer.black_scholes import bs_greeks
 from pricer.products.autocall import Autocall, step_down_barriers
-from pricer.schedule import calendrier_autocall, date_ancrage, delai_ancrage, en_csv, en_excel
+from pricer.calendars import calendrier_du_ticker
+from pricer.schedule import (ajouter_mois, calendrier_autocall, date_ancrage, delai_ancrage, en_annees, en_csv,
+                             en_excel)
 
 N_PATHS = 50_000  # trajectoires Monte Carlo (compromis précision / vitesse)
 SPREAD_DEFAUT_BP = 50
@@ -374,6 +376,44 @@ def construire_marche(saisie, maturite):
     return marche, source
 
 
+JOURS_SEMAINE = ["L", "M", "M", "J", "V", "S", "D"]
+MOIS = ["janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc."]
+
+
+def choisir_dates_fixing(calendrier, date_strike, fin):
+    """
+    Calendrier à cocher pour le best strike sur dates choisies : un onglet par mois, une case par jour,
+    du lendemain du strike à `fin`. Les jours où la bourse est fermée (week-end, férié) sont grisés et
+    impossibles à cocher (case désactivée). Renvoie la liste triée des dates cochées.
+    """
+    import calendar as cal  # calendrier du mois (semaines du lundi au dimanche)
+    debut = date_strike + timedelta(days=1)
+    mois = sorted({(d.year, d.month) for d in (debut + timedelta(days=i) for i in range((fin - debut).days + 1))})
+    # Cases étroites (7 par ligne dans la colonne du formulaire) : numéro du jour sur une ligne, en plus petit.
+    # Streamlit donne à chaque widget la classe CSS « st-key-<clé> », ce qui permet de ne viser que ces cases.
+    st.markdown("<style>[class*='st-key-ac_fixing_'] label p {white-space: nowrap; font-size: 0.8rem;}"
+                "[class*='st-key-ac_fixing_'] label > span {margin-right: 0.2rem;}</style>",
+                unsafe_allow_html=True)
+    st.caption(f"Cochez les dates de fixing (bourse : {calendrier.nom}). "
+               "Jours grisés : bourse fermée (week-end ou jour férié).")
+    choisies = []
+    for onglet, (annee, numero) in zip(st.tabs([f"{MOIS[m - 1]} {a}" for a, m in mois]), mois):
+        with onglet:
+            for colonne, jour in zip(st.columns(7, gap="small"), JOURS_SEMAINE):
+                colonne.caption(jour)
+            for semaine in cal.Calendar().monthdatescalendar(annee, numero):
+                for colonne, jour in zip(st.columns(7, gap="small"), semaine):
+                    if jour.month != numero or not (debut <= jour <= fin):
+                        continue  # case vide : hors du mois ou hors de la période du best strike
+                    ferme = calendrier.raison_fermeture(jour)
+                    coche = colonne.checkbox(
+                        str(jour.day), key=f"ac_fixing_{calendrier.code}_{jour.isoformat()}", disabled=bool(ferme))
+                    if coche and not ferme:
+                        choisies.append(jour)
+    st.caption(f"{len(choisies)} date(s) de fixing cochée(s).")
+    return sorted(choisies)
+
+
 def afficher_resultat(cle):
     """Encadré du dernier pricing du produit (gardé en mémoire entre deux clics)."""
     resultat = st.session_state.get(cle)
@@ -398,10 +438,10 @@ def afficher_resultat(cle):
             ligne_de_metriques(resultat["stats"])
         st.pyplot(resultat["graphique"])
         if resultat.get("calendrier") is not None:
-            afficher_calendrier(resultat["calendrier"], cle)
+            afficher_calendrier(resultat["calendrier"], cle, resultat.get("calendrier_bourse"))
 
 
-def afficher_calendrier(tableau, cle):
+def afficher_calendrier(tableau, cle, bourse=None):
     """Calendrier de l'autocall : tableau (une ligne par événement) et boutons de téléchargement."""
     st.markdown("**Calendrier**")
     # Copie mise en forme pour l'écran (« 100,00 % », cases vides) ; les fichiers gardent de vrais nombres
@@ -411,7 +451,8 @@ def afficher_calendrier(tableau, cle):
         affichage[colonne] = ["" if np.isnan(x) else f"{nombre(x)} %" for x in tableau[colonne]]
     affichage = affichage.fillna("").rename(columns=lambda c: c.removesuffix(" (%)"))
     st.dataframe(affichage, hide_index=True, use_container_width=True)
-    st.caption("Dates décalées au lundi si elles tombent un week-end (jours fériés non pris en compte). "
+    st.caption(f"Jours de bourse : {bourse or 'week-ends seulement'}. Une date qui tombe un jour de fermeture "
+               "(week-end, jour férié) est décalée au jour de bourse suivant. "
                "Coupon versé : en % du nominal ; Phoenix, coupon d'une période hors effet mémoire ; "
                "Athena, coupons accumulés versés en cas de rappel à cette date.")
     c1, c2 = st.columns(2)
@@ -572,6 +613,35 @@ if produit == "Autocall":
                  "fin à 45 % avec une barrière à 60 % -> remboursement de 100 × 45/60 = 75 au lieu de 45. "
                  "Plus de saut à la barrière, mais un coupon plus bas.")
 
+        # Strike, aussi HORS du formulaire : le calendrier des dates choisies dépend de la date de strike
+        # et du mode de best strike, et doit s'afficher tout de suite.
+        calendrier_bourse = calendrier_du_ticker(ticker)
+        with st.container(border=True):
+            st.markdown("**Strike**")
+            date_strike = st.date_input(
+                "Date de strike", value=date.today(), min_value=date.today(), format="DD/MM/YYYY", key="ac_strike",
+                help="Date où le niveau initial est fixé (décalée au jour de bourse suivant si la bourse est "
+                     "fermée). Dans le futur (« forward start »), le produit se price dès aujourd'hui car tout est "
+                     "exprimé en % de ce niveau. Le calendrier d'observations part de max(dernière date de strike, "
+                     "aujourd'hui + 14 jours) : la dernière date de strike est la fin du best strike, ou la date "
+                     "de strike sans best strike.")
+            c6, c7 = st.columns(2)
+            best_strike = c6.selectbox(
+                "Best strike", ["Aucun", "1 mois", "2 mois", "3 mois", "6 mois"], key="ac_best_strike",
+                help="Niveau initial = plus bas des cours pendant cette période après le strike (lookback). "
+                     "Les observations commencent après la fin du best strike. Deux effets opposés : le niveau "
+                     "initial plus bas fait baisser le coupon, mais l'investisseur immobilise son capital sans "
+                     "coupon pendant le best strike, ce qui peut le faire monter.")
+            frequence_lookback = c7.selectbox(
+                "Cours du best strike", ["Quotidiens", "Mensuels", "Dates choisies"], key="ac_lookback_freq",
+                help="Quotidiens : chaque jour de bourse ; mensuels : chaque mois ; dates choisies : les jours "
+                     "cochés dans le calendrier (jours de fermeture de la bourse grisés).")
+            mois_lookback = 0 if best_strike == "Aucun" else int(best_strike.split()[0])
+            dates_choisies = []
+            if mois_lookback and frequence_lookback == "Dates choisies":
+                dates_choisies = choisir_dates_fixing(calendrier_bourse, date_strike,
+                                                      ajouter_mois(date_strike, mois_lookback))
+
     with col_form, st.form("form_ac"):
         saisie = saisie_marche("ac")
         st.markdown("**Produit**")
@@ -595,21 +665,6 @@ if produit == "Autocall":
             help="À maturité (européenne) : seul le niveau final compte. Quotidienne : la barrière est activée "
                  "si une seule clôture passe dessous ; une fin à 80 % peut alors faire perdre de l'argent.")
         memoire = True if athena else st.checkbox("Effet mémoire", value=True, key="ac_mem")
-        st.markdown("**Strike**")
-        date_strike = st.date_input(
-            "Date de strike", value=date.today(), min_value=date.today(), format="DD/MM/YYYY", key="ac_strike",
-            help="Date où le niveau initial est fixé. Dans le futur (« forward start »), le produit se price dès "
-                 "aujourd'hui car tout est exprimé en % de ce niveau. Le calendrier d'observations part de "
-                 "max(dernière date de strike, aujourd'hui + 14 jours) : la dernière date de strike est la fin "
-                 "du best strike, ou la date de strike sans best strike.")
-        c6, c7 = st.columns(2)
-        best_strike = c6.selectbox(
-            "Best strike", ["Aucun", "1 mois", "2 mois", "3 mois", "6 mois"], key="ac_best_strike",
-            help="Niveau initial = plus bas des cours pendant cette période après le strike (lookback). "
-                 "Les observations commencent après la fin du best strike. Deux effets opposés : le niveau "
-                 "initial plus bas fait baisser le coupon, mais l'investisseur immobilise son capital sans "
-                 "coupon pendant le best strike, ce qui peut le faire monter.")
-        frequence_lookback = c7.selectbox("Cours du best strike", ["Quotidiens", "Mensuels"], key="ac_lookback_freq")
         price = st.form_submit_button("Price", type="primary", use_container_width=True)
 
     quotidienne = price and type_protection == "Quotidienne"
@@ -619,12 +674,20 @@ if produit == "Autocall":
         dates = np.arange(1, maturite * frequence_par_an + 1) / frequence_par_an
         barriere_rappel = rappel if step_down == 0 else step_down_barriers(dates, rappel, step_down / 100)
         delai_strike = (date_strike - date.today()).days / 365  # en années
-        mois_lookback = 0 if best_strike == "Aucun" else int(best_strike.split()[0])
+        if frequence_lookback == "Dates choisies":
+            parametres_lookback = {"lookback_frequency": "custom",
+                                   "lookback_dates": tuple(en_annees(date_strike, d) for d in dates_choisies)}
+        else:
+            parametres_lookback = {"lookback_period": mois_lookback / 12,
+                                   "lookback_frequency": "daily" if frequence_lookback == "Quotidiens" else "monthly"}
         if athena:
             # Barrière finale : abaissée (case cochée) ou, par défaut, la dernière barrière de rappel
             derniere_barriere_rappel = float(np.atleast_1d(barriere_rappel)[-1])
             barriere_coupon = barriere_finale if oxygene else derniere_barriere_rappel
         try:
+            if mois_lookback and frequence_lookback == "Dates choisies" and not dates_choisies:
+                raise ValueError("best strike sur dates choisies : cochez au moins une date de fixing "
+                                 "dans le calendrier du strike")
             if oxygene and barriere_finale > derniere_barriere_rappel:
                 raise ValueError(f"la barrière finale ({pct(barriere_finale, 0)}) doit être plus basse que la "
                                  f"dernière barrière de rappel ({pct(derniere_barriere_rappel, 0)})")
@@ -632,12 +695,11 @@ if produit == "Autocall":
                           autocall_barrier=barriere_rappel, protection_barrier=protection,
                           no_call_periods=int(non_rappel), coupon_type=type_ac.lower(), memory=memoire,
                           airbag=airbag, protection_barrier_type="daily" if quotidienne else "european",
-                          strike_delay=delai_strike, lookback_period=mois_lookback / 12,
-                          lookback_frequency="daily" if frequence_lookback == "Quotidiens" else "monthly",
+                          strike_delay=delai_strike, **(parametres_lookback if mois_lookback else {}),
                           **({"final_coupon_barrier": barriere_finale} if athena
                              else {"coupon_barrier": barriere_coupon}))
             # Calendrier ancré sur max(dernière date de strike, aujourd'hui + 14 jours) : voir pricer/schedule.py
-            ac = replace(ac, calendar_start=delai_ancrage(ac, date_strike))
+            ac = replace(ac, calendar_start=delai_ancrage(ac, date_strike, calendrier=calendrier_bourse))
         except ValueError as erreur:
             # Combinaison refusée par le produit (airbag + barrière quotidienne, lookback trop long...)
             combinaison_refusee, price = True, False
@@ -650,8 +712,10 @@ if produit == "Autocall":
         marche, source_taux = construire_marche(saisie, delai_strike + ac.anchor_offset() + maturite)
         options_strike = (
             ([f"strike le {date_strike:%d/%m/%Y}"] if delai_strike > 0 else [])
-            + ([f"best strike {mois_lookback} mois ({frequence_lookback.lower()})"] if mois_lookback else [])
-            + [f"calendrier à partir du {date_ancrage(ac, date_strike):%d/%m/%Y}"])
+            + ([f"best strike {mois_lookback} mois ("
+                 + (f"{len(dates_choisies)} dates choisies" if frequence_lookback == "Dates choisies"
+                    else frequence_lookback.lower()) + ")"] if mois_lookback else [])
+            + [f"calendrier à partir du {date_ancrage(ac, date_strike, calendrier=calendrier_bourse):%d/%m/%Y}"])
         niveaux = ac.autocall_levels()
         dates_rappel = dates[:-1][np.isfinite(niveaux[:-1])]  # dates où le rappel est possible
         premier_rappel = (f"{nombre(ac.anchor_offset() + dates_rappel[0], 2)} an" if len(dates_rappel) else "jamais")
@@ -704,7 +768,9 @@ if produit == "Autocall":
                 [(protection, "protection"), (barriere_coupon, "coupon final" if athena else "coupon")],
                 "À maturité, si le produit n'a pas été rappelé"
                 + ("" if athena else " (hors coupons mémorisés)")),
-            "calendrier": calendrier_autocall(ac, date_strike),
+            "calendrier": calendrier_autocall(ac, date_strike, calendrier=calendrier_bourse),
+            "calendrier_bourse": (f"{calendrier_bourse.nom} ({calendrier_bourse.code})" if calendrier_bourse.code
+                                  else calendrier_bourse.nom),
         }
 
     if not combinaison_refusee:  # pas d'ancien résultat sous le message d'erreur

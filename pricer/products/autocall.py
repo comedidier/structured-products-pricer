@@ -32,7 +32,8 @@ L'investisseur paie le nominal à la date de strike.
 
 Best strike (lookback_period > 0) : le niveau initial est le PLUS BAS entre le cours
 du jour de strike et les cours observés pendant la période de lookback (clôtures
-quotidiennes ou mensuelles).
+quotidiennes, mensuelles, ou à des dates choisies : lookback_frequency="custom" et
+lookback_dates = délais en années depuis le strike).
 
 Calendrier (calendar_start) : les observations partent d'une date d'ancrage, et non du
 strike : ancrage + 1 période, ancrage + 2 périodes... ; maturité = ancrage + durée du
@@ -101,7 +102,10 @@ class Autocall:
     strike_delay: float = 0.0
     # Best strike : durée de la période de lookback (en années, ex. 0.25 = 3 mois) et fréquence
     lookback_period: float = 0.0
-    lookback_frequency: str = "daily"  # "daily" (clôtures quotidiennes) ou "monthly"
+    lookback_frequency: str = "daily"  # "daily" (clôtures quotidiennes), "monthly" ou "custom"
+    # Best strike sur dates choisies (lookback_frequency="custom") : délais en années depuis le strike.
+    # lookback_period est alors fixé automatiquement à la dernière date.
+    lookback_dates: tuple[float, ...] | None = None
     # Délai (en années) entre la date de strike et l'ancrage du calendrier d'observations.
     # None = fin du best strike (lookback_period), c'est-à-dire le strike sans best strike.
     calendar_start: float | None = None
@@ -125,9 +129,19 @@ class Autocall:
             raise ValueError("barrière quotidienne : 252 doit être divisible par la fréquence d'observation")
         if self.strike_delay < 0:
             raise ValueError("la date de strike ne peut pas être dans le passé (strike_delay < 0)")
-        if self.lookback_frequency not in LOOKBACK_PAR_AN:
-            raise ValueError("lookback_frequency doit être 'daily' ou 'monthly'")
-        n_lookback = self.lookback_period * LOOKBACK_PAR_AN[self.lookback_frequency]
+        if self.lookback_frequency == "custom":
+            dates = np.asarray(self.lookback_dates if self.lookback_dates is not None else [], dtype=float)
+            if len(dates) == 0 or dates[0] <= 0 or np.any(np.diff(dates) <= 0):
+                raise ValueError("best strike sur dates choisies : il faut au moins une date, après le strike, "
+                                 "dans l'ordre et sans doublon")
+            self.lookback_dates = tuple(float(t) for t in dates)
+            self.lookback_period = self.lookback_dates[-1]  # fin du best strike = dernière date choisie
+        elif self.lookback_frequency not in LOOKBACK_PAR_AN:
+            raise ValueError("lookback_frequency doit être 'daily', 'monthly' ou 'custom'")
+        elif self.lookback_dates is not None:
+            raise ValueError("lookback_dates n'est utilisé qu'avec lookback_frequency='custom'")
+        n_lookback = (0 if self.lookback_frequency == "custom"
+                      else self.lookback_period * LOOKBACK_PAR_AN[self.lookback_frequency])
         if self.lookback_period < 0 or abs(n_lookback - round(n_lookback)) > 1e-9:
             raise ValueError("la période de lookback doit contenir un nombre entier d'observations "
                              "(ex. 0.25 an = 63 jours ou 3 mois)")
@@ -150,6 +164,8 @@ class Autocall:
 
     def lookback_times(self):
         """Dates d'observation du best strike, depuis la date de strike (vide sans lookback)."""
+        if self.lookback_frequency == "custom":
+            return np.array(self.lookback_dates)
         n = round(self.lookback_period * LOOKBACK_PAR_AN[self.lookback_frequency])
         return np.arange(1, n + 1) / LOOKBACK_PAR_AN[self.lookback_frequency]
 

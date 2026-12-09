@@ -664,3 +664,46 @@ def test_lookback_delta_quasi_nul():
     classique = PhoenixAutocall(maturity=5, observation_frequency=2)
     best = replace(classique, lookback_period=3 / 12, lookback_frequency="monthly")
     assert abs(best.greeks(MKT, n_paths=50_000)["delta"]) < abs(classique.greeks(MKT, n_paths=50_000)["delta"])
+
+
+
+# --- Étape 9e : best strike sur dates choisies -------------------------------------------
+
+def test_dates_choisies_regulieres_meme_prix_que_mensuel():
+    mensuel = PhoenixAutocall(maturity=3, observation_frequency=4, lookback_period=3 / 12,
+                              lookback_frequency="monthly")
+    choisies = replace(mensuel, lookback_frequency="custom", lookback_dates=(1 / 12, 2 / 12, 3 / 12))
+    assert choisies.lookback_period == pytest.approx(3 / 12)
+    assert choisies.price_mc(MKT, n_paths=20_000, seed=9) == pytest.approx(mensuel.price_mc(MKT, n_paths=20_000, seed=9))
+    assert choisies.fair_coupon(MKT, n_paths=20_000) == pytest.approx(mensuel.fair_coupon(MKT, n_paths=20_000))
+
+
+def test_dates_choisies_regulieres_meme_prix_que_quotidien():
+    quotidien = PhoenixAutocall(maturity=2, observation_frequency=4, lookback_period=21 / 252,
+                                lookback_frequency="daily")
+    choisies = replace(quotidien, lookback_frequency="custom",
+                       lookback_dates=tuple(k / 252 for k in range(1, 22)))
+    assert choisies.fair_coupon(MKT, n_paths=20_000) == pytest.approx(quotidien.fair_coupon(MKT, n_paths=20_000))
+
+
+def test_dates_choisies_irregulieres():
+    """
+    Trois dates espacées, à calendrier identique : niveau initial plus bas, coupon au pair plus bas
+    (environ 8,2 % -> 7,4 %). Pas de comparaison avec le quotidien : l'écart (quelques centièmes)
+    est plus petit que le bruit Monte Carlo entre deux grilles de simulation différentes.
+    """
+    base = PhoenixAutocall(maturity=3, observation_frequency=4, calendar_start=3 / 12)
+    sans = base.fair_coupon(MKT, n_paths=40_000)
+    quelques = replace(base, lookback_frequency="custom", lookback_dates=(0.02, 0.15, 0.25)).fair_coupon(MKT, n_paths=40_000)
+    assert quelques < sans - 0.005
+
+
+def test_dates_choisies_refusees():
+    with pytest.raises(ValueError, match="au moins une date"):
+        PhoenixAutocall(lookback_frequency="custom", lookback_dates=())
+    with pytest.raises(ValueError, match="dans l'ordre"):
+        PhoenixAutocall(lookback_frequency="custom", lookback_dates=(0.1, 0.05))
+    with pytest.raises(ValueError, match="après le strike"):
+        PhoenixAutocall(lookback_frequency="custom", lookback_dates=(0.0, 0.1))
+    with pytest.raises(ValueError, match="custom"):
+        PhoenixAutocall(lookback_frequency="monthly", lookback_dates=(0.1,))

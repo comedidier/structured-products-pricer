@@ -7,14 +7,14 @@ Ici, on les convertit en vraies dates calendaires :
   - ancrage du calendrier = max(dernière date de strike, aujourd'hui + 14 jours), où la dernière
     date de strike est le dernier fixing du best strike, ou la date de strike sans best strike ;
   - observations : ancrage + 3, 6, 9... mois (selon la fréquence) ; maturité : ancrage + durée ;
-  - best strike quotidien : les N jours ouvrés qui suivent le strike (N = 21 par mois,
+  - best strike quotidien : les N jours de bourse qui suivent le strike (N = 21 par mois,
     comme dans la simulation qui compte 252 jours par an) ;
-  - best strike mensuel : date de strike + 1, 2... mois.
+  - best strike mensuel : date de strike + 1, 2... mois ;
+  - best strike sur dates choisies : les dates cochées par l'utilisateur.
 
-Jours ouvrés : une date qui tombe un samedi ou un dimanche est décalée au lundi suivant.
-Les jours fériés de chaque place de cotation ne sont pas encore pris en compte (étape 9e).
-
-Ce tableau sert à l'affichage et au téléchargement : il ne change pas le prix.
+Jours de bourse : toutes les dates (strike, fixings, observations, maturité) sont décalées
+au jour de bourse suivant si elles tombent un jour de fermeture de la place de cotation
+(week-end ou jour férié, voir pricer/calendars.py). Sans calendrier précisé : week-ends seulement.
 """
 
 from datetime import date, timedelta
@@ -22,17 +22,27 @@ from datetime import date, timedelta
 import numpy as np
 import pandas as pd
 
+from pricer.calendars import WEEKENDS, CalendrierBourse
+
 DELAI_MINIMUM = timedelta(days=14)  # le calendrier ne commence jamais avant aujourd'hui + 14 jours
 
 COLONNES = ["Date", "Événement", "Barrière de rappel (%)", "Barrière de coupon (%)",
             "Coupon versé (%)", "Barrière de protection (%)", "Type de protection"]
 
 
-def jour_ouvre_suivant(jour: date) -> date:
-    """Samedi ou dimanche -> lundi suivant ; un jour de semaine est inchangé."""
-    while jour.weekday() >= 5:  # 5 = samedi, 6 = dimanche
-        jour += timedelta(days=1)
-    return jour
+def jour_ouvre_suivant(jour: date, calendrier: CalendrierBourse = WEEKENDS) -> date:
+    """Jour de fermeture (week-end, férié) -> jour de bourse suivant ; un jour ouvert est inchangé."""
+    return calendrier.jour_ouvre_suivant(jour)
+
+
+def en_annees(date_strike: date, jour: date) -> float:
+    """Délai entre le strike et une date, en années (jours calendaires / 365)."""
+    return (jour - date_strike).days / 365
+
+
+def depuis_annees(date_strike: date, t: float) -> date:
+    """Inverse de en_annees : date située t années (× 365 jours) après le strike."""
+    return date_strike + timedelta(days=round(t * 365))
 
 
 def ajouter_mois(jour: date, mois: int) -> date:
@@ -40,40 +50,45 @@ def ajouter_mois(jour: date, mois: int) -> date:
     return (pd.Timestamp(jour) + pd.DateOffset(months=mois)).date()
 
 
-def dates_fixings_best_strike(ac, date_strike: date) -> list[date]:
+def dates_fixings_best_strike(ac, date_strike: date, calendrier: CalendrierBourse = WEEKENDS) -> list[date]:
     """Dates de fixing du best strike (vide sans best strike)."""
     n = len(ac.lookback_times())
     if n == 0:
         return []
+    if ac.lookback_frequency == "custom":
+        # Dates choisies : le modèle les connaît en années depuis le strike (voir en_annees)
+        return [depuis_annees(date_strike, t) for t in ac.lookback_times()]
     if ac.lookback_frequency == "monthly":
-        return [jour_ouvre_suivant(ajouter_mois(date_strike, k)) for k in range(1, n + 1)]
-    # Quotidien : les n jours ouvrés (lundi-vendredi) après le strike (lui-même décalé s'il tombe un week-end)
-    debut = jour_ouvre_suivant(date_strike) + timedelta(days=1)
-    return [d.date() for d in pd.bdate_range(debut, periods=n)]
+        return [jour_ouvre_suivant(ajouter_mois(date_strike, k), calendrier) for k in range(1, n + 1)]
+    # Quotidien : les n jours de bourse après le strike (lui-même décalé s'il tombe un jour de fermeture)
+    return calendrier.jours_ouvres_apres(jour_ouvre_suivant(date_strike, calendrier), n)
 
 
-def date_ancrage(ac, date_strike: date, aujourd_hui: date | None = None) -> date:
+def date_ancrage(ac, date_strike: date, aujourd_hui: date | None = None,
+                 calendrier: CalendrierBourse = WEEKENDS) -> date:
     """
     Date d'ancrage du calendrier d'observations : max(dernière date de strike, aujourd'hui + 14 jours).
-    Dernière date de strike : dernier fixing du best strike, ou la date de strike (décalée au jour ouvré).
+    Dernière date de strike : dernier fixing du best strike, ou la date de strike (décalée au jour de bourse).
     """
     aujourd_hui = aujourd_hui or date.today()
-    fixings = dates_fixings_best_strike(ac, date_strike)
-    derniere_date_strike = fixings[-1] if fixings else jour_ouvre_suivant(date_strike)
+    fixings = dates_fixings_best_strike(ac, date_strike, calendrier)
+    derniere_date_strike = fixings[-1] if fixings else jour_ouvre_suivant(date_strike, calendrier)
     return max(derniere_date_strike, aujourd_hui + DELAI_MINIMUM)
 
 
-def delai_ancrage(ac, date_strike: date, aujourd_hui: date | None = None) -> float:
+def delai_ancrage(ac, date_strike: date, aujourd_hui: date | None = None,
+                  calendrier: CalendrierBourse = WEEKENDS) -> float:
     """
     Délai (en années) entre la date de strike et l'ancrage, à passer au modèle (Autocall.calendar_start).
     Jamais avant la fin du best strike du modèle (les fixings sont comptés en jours ouvrés dans le tableau
     et en 1/252 d'année dans le modèle : les deux peuvent différer d'un jour ou deux).
     """
-    jours = (date_ancrage(ac, date_strike, aujourd_hui) - date_strike).days
+    jours = (date_ancrage(ac, date_strike, aujourd_hui, calendrier) - date_strike).days
     return max(jours / 365, ac.lookback_period)
 
 
-def calendrier_autocall(ac, date_strike: date, aujourd_hui: date | None = None) -> pd.DataFrame:
+def calendrier_autocall(ac, date_strike: date, aujourd_hui: date | None = None,
+                        calendrier: CalendrierBourse = WEEKENDS) -> pd.DataFrame:
     """
     Tableau du calendrier de l'autocall `ac`, à partir de sa date de strike.
     Les observations partent de la date d'ancrage (voir date_ancrage).
@@ -88,17 +103,18 @@ def calendrier_autocall(ac, date_strike: date, aujourd_hui: date | None = None) 
       - Barrière de protection et son type : uniquement à maturité.
     """
     athena = ac.coupon_type == "athena"
-    lignes = [{"Date": d, "Événement": "Fixing best strike"} for d in dates_fixings_best_strike(ac, date_strike)]
-    lignes.insert(0, {"Date": jour_ouvre_suivant(date_strike), "Événement": "Strike"})
+    lignes = [{"Date": d, "Événement": "Fixing best strike"}
+              for d in dates_fixings_best_strike(ac, date_strike, calendrier)]
+    lignes.insert(0, {"Date": jour_ouvre_suivant(date_strike, calendrier), "Événement": "Strike"})
 
-    ancrage = date_ancrage(ac, date_strike, aujourd_hui)
+    ancrage = date_ancrage(ac, date_strike, aujourd_hui, calendrier)
     dates = ac.observation_dates()
     niveaux = ac.autocall_levels()
     coupon_periode = 100 * ac.coupon / ac.observation_frequency
     for i, t in enumerate(dates):
         maturite = i == len(dates) - 1
         rappel_possible = not maturite and np.isfinite(niveaux[i])
-        ligne = {"Date": jour_ouvre_suivant(ajouter_mois(ancrage, round(12 * t)))}
+        ligne = {"Date": jour_ouvre_suivant(ajouter_mois(ancrage, round(12 * t)), calendrier)}
         if maturite:
             ligne["Événement"] = "Maturité"
         elif rappel_possible:

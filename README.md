@@ -19,6 +19,7 @@ Pricer de produits structurés en Python : formules fermées de Black-Scholes et
 - [x] Spot au dernier cours disponible (différé), avec son horodatage
 - [x] Autocall : période de non-rappel et barrière de rappel dégressive (step-down)
 - [x] Calendrier de l'autocall en tableau (dates, événements, barrières, coupons), téléchargeable en CSV et en Excel
+- [x] Jours de bourse de la place de cotation (jours fériés) et best strike sur dates choisies
 - [x] Autocall Athena (coupons « boule de neige » versés au rappel)
 - [x] Effet airbag sur l'autocall (perte calculée depuis la barrière de protection)
 - [x] Effet airbag / oxygène sur l'Athena (barrière finale abaissée à maturité)
@@ -169,6 +170,12 @@ La dernière date de strike est le dernier fixing du best strike, ou la date de 
 
 Exemple sur Accor (Phoenix 5 ans trimestriel, coupon 70 %, protection 60 %, strike aujourd'hui) : coupon au pair de 11,3 % sans best strike (calendrier à J+14), 9,7 % avec 2 mois de best strike quotidien (calendrier à partir du 42e jour ouvré) ; probabilité de perte de 7,5 % contre 13,3 %. Ici, l'effet du niveau initial l'emporte.
 
+## Jours de bourse et dates de best strike choisies
+
+Toutes les dates du calendrier (strike, fixings, observations, maturité) sont des **jours de bourse de la place de cotation** du sous-jacent : une date qui tombe un week-end ou un jour férié est décalée au jour de bourse suivant. Les jours fériés viennent de la librairie `exchange_calendars` (Paris `XPAR`, New York `XNYS`, Londres `XLON`, Suisse `XSWX`…), calculés jusqu'à 13 ans à l'avance. La place est retrouvée avec le suffixe du ticker Yahoo (`AC.PA` → Paris, `VOD.L` → Londres, pas de suffixe → New York) ; place inconnue : week-ends seulement. Exemple : une observation le lundi 25/12/2028 passe au mercredi 27/12 à Paris (le 26 est aussi fermé), mais au mardi 26/12 à New York.
+
+**Best strike sur dates choisies** (`lookback_frequency="custom"`, `lookback_dates`) : en plus de « quotidiens » et « mensuels », on coche les dates de fixing dans un calendrier, un onglet par mois, sur la période du best strike. Les jours de fermeture sont grisés et impossibles à cocher. Les dates passent au modèle en années (jours / 365) ; la simulation se fait sur ces dates (`simulate_gbm_on_grid`). Test : des dates choisies régulières (1, 2 et 3 mois, ou 21 jours sur 252) donnent exactement le même prix que le mode mensuel ou quotidien correspondant.
+
 ## Devises et produits quanto
 
 **Produit dans la devise du sous-jacent** : le taux sans risque vient de la courbe de cette devise.
@@ -205,6 +212,7 @@ pricer/
 ├── market.py          # objet Market (spot, taux, dividende, vol, spread)
 ├── market_data.py     # téléchargement et calcul des données de marché
 ├── schedule.py        # calendrier de l'autocall en tableau (dates calendaires, export CSV / Excel)
+├── calendars.py       # jours de bourse par place de cotation (exchange_calendars)
 ├── black_scholes.py   # formules fermées + greeks
 ├── monte_carlo.py     # simulation GBM + pricing européen
 ├── barriers.py        # puts down-and-in en formule fermée

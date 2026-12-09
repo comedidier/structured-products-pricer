@@ -1,5 +1,6 @@
 """Tests du calendrier de l'autocall sous forme de tableau (étape 9b)."""
 
+from dataclasses import replace
 from datetime import date
 from io import BytesIO
 
@@ -7,8 +8,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from pricer.calendars import CalendrierBourse
 from pricer.products.autocall import Autocall, step_down_barriers
-from pricer.schedule import (calendrier_autocall, date_ancrage, delai_ancrage, en_csv, en_excel,
+from pricer.schedule import (calendrier_autocall, date_ancrage, delai_ancrage, en_annees, en_csv, en_excel,
                              jour_ouvre_suivant)
 
 STRIKE = date(2026, 12, 9)  # un mercredi
@@ -174,3 +176,56 @@ def test_delai_jamais_avant_la_fin_du_best_strike_du_modele():
     ac = phoenix(lookback_period=1 / 12, lookback_frequency="daily")
     assert delai_ancrage(ac, aujourd_hui, aujourd_hui) >= ac.lookback_period
     Autocall(**{**ac.__dict__, "calendar_start": delai_ancrage(ac, aujourd_hui, aujourd_hui)})  # accepté
+
+
+
+# --- Étape 9e : jours fériés de la place de cotation et dates choisies -----------------------
+PARIS = CalendrierBourse("XPAR", "Euronext Paris", debut=date(2026, 11, 1))
+
+
+def test_noel_jamais_propose_en_fixing_quotidien_a_paris():
+    ac = phoenix(lookback_period=1 / 12, lookback_frequency="daily")
+    fixings = calendrier_autocall(ac, STRIKE, AVANT, PARIS)
+    fixings = fixings[fixings["Événement"] == "Fixing best strike"]["Date"].tolist()
+    assert len(fixings) == 21
+    assert date(2026, 12, 25) not in fixings
+    assert date(2026, 12, 24) in fixings and date(2026, 12, 28) in fixings
+
+
+def test_observation_un_samedi_decalee_au_lundi():
+    ac = phoenix(maturity=1, no_call_periods=0)
+    tableau = calendrier_autocall(ac, date(2027, 2, 11), AVANT, PARIS)  # + 7 mois = samedi 11/09/2027
+    observations = calendrier_autocall(replace(ac, observation_frequency=12), date(2027, 2, 11), AVANT, PARIS)
+    assert date(2027, 9, 13) in observations["Date"].tolist()  # samedi 11/09 -> lundi 13/09
+    assert all(PARIS.est_ouvert(d) for d in tableau["Date"])
+
+
+def test_observation_un_jour_ferie_decalee():
+    """Observation le lundi 25/12/2028 : Noël et le 26 sont fermés à Paris -> mercredi 27/12."""
+    ac = phoenix(maturity=1, no_call_periods=0)
+    tableau = calendrier_autocall(ac, date(2028, 9, 25), date(2028, 8, 1), PARIS)
+    assert tableau["Date"].iloc[1] == date(2028, 12, 27)
+    sans_feries = calendrier_autocall(ac, date(2028, 9, 25), date(2028, 8, 1))
+    assert sans_feries["Date"].iloc[1] == date(2028, 12, 25)  # week-ends seulement : pas de décalage
+
+
+def test_strike_un_jour_ferie_decale():
+    tableau = calendrier_autocall(phoenix(), date(2026, 12, 25), AVANT, PARIS)
+    assert tableau["Date"].iloc[0] == date(2026, 12, 28)
+
+
+def test_toutes_les_dates_sont_des_jours_de_bourse():
+    ac = phoenix(maturity=10, observation_frequency=12, lookback_period=6 / 12, lookback_frequency="daily")
+    tableau = calendrier_autocall(ac, STRIKE, AVANT, PARIS)
+    assert all(PARIS.est_ouvert(d) for d in tableau["Date"])
+    assert tableau["Date"].is_monotonic_increasing and tableau["Date"].is_unique
+
+
+def test_dates_choisies_dans_le_tableau_et_l_ancrage():
+    """Les dates cochées passent au modèle en années, et reviennent identiques dans le tableau."""
+    choisies = [date(2026, 12, 15), date(2027, 1, 4), date(2027, 1, 20)]
+    ac = phoenix(lookback_frequency="custom", lookback_dates=tuple(en_annees(STRIKE, d) for d in choisies))
+    tableau = calendrier_autocall(ac, STRIKE, AVANT, PARIS)
+    assert tableau[tableau["Événement"] == "Fixing best strike"]["Date"].tolist() == choisies
+    assert date_ancrage(ac, STRIKE, AVANT, PARIS) == date(2027, 1, 20)  # dernière date choisie
+    assert delai_ancrage(ac, STRIKE, AVANT, PARIS) == pytest.approx(42 / 365)

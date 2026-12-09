@@ -190,7 +190,7 @@ Remplacer le graphique « Calendrier de rappel » par un tableau, une ligne par 
 - **Conséquence à vérifier et à expliquer** : avec ce calendrier, l'investisseur immobilise son capital pendant le best strike sans toucher de coupon. Le coupon au pair peut donc **augmenter** avec la durée du lookback au lieu de baisser (Claude Code l'avait mesuré à l'étape 6 : 7,10 % → 7,61 %). Remplacer le test « le coupon baisse avec le lookback » par un test qui **sépare les deux effets** : à calendrier identique, un niveau de référence plus bas fait baisser le coupon.
 - Tests : ancrage sur J+14 si le strike est plus proche ; ancrage sur le dernier fixing sinon ; dates d'observation et maturité correctes.
 
-### 9e. Dates de best strike personnalisées et jours fériés
+### 9e. Dates de best strike personnalisées et jours fériés ✅ fait
 
 - Utiliser le calendrier de la place de cotation avec la librairie `exchange_calendars` (Paris `XPAR`, New York `XNYS`, Londres `XLON`, Suisse `XSWX`…), en faisant correspondre la place Yahoo au bon calendrier.
 - **Toutes les dates** (strike, fixings, observations, maturité) sont ajustées au jour ouvré suivant si elles tombent un jour de fermeture.

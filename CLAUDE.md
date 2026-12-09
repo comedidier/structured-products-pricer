@@ -14,7 +14,8 @@ Côme débute en Python : explique ce que tu fais, en français, et privilégie 
 - `pricer/monte_carlo.py` : simulation GBM (grille régulière ou quelconque), pricing européen Monte Carlo.
 - `pricer/market.py` : dataclass `Market` (spot, rate, div_yield, vol, funding_spread).
 - `pricer/market_data.py` : données de marché automatiques et recherche de sous-jacents. Calculs purs (vol historique, dividende, interpolation de la courbe, mise en forme de la recherche, devises GBp → GBP, choix du spot entre dernier cours différé et clôture, courbe du Trésor US, paramètres quanto) séparés des téléchargements (yfinance, API BCE) pour être testés hors ligne.
-- `pricer/schedule.py` : calendrier de l'autocall en tableau (une ligne par événement, vraies dates, week-ends décalés au lundi), export CSV et Excel. Calcule aussi l'ancrage du calendrier, max(dernière date de strike, aujourd'hui + 14 jours), passé au modèle via `Autocall.calendar_start`.
+- `pricer/schedule.py` : calendrier de l'autocall en tableau (une ligne par événement, vraies dates décalées au jour de bourse suivant si la place est fermée), export CSV et Excel. Calcule aussi l'ancrage du calendrier, max(dernière date de strike, aujourd'hui + 14 jours), passé au modèle via `Autocall.calendar_start`.
+- `pricer/calendars.py` : jours de bourse de la place de cotation (`exchange_calendars`, place trouvée par le suffixe du ticker Yahoo ; place inconnue : week-ends seulement).
 - `pricer/barriers.py` : puts down-and-in (continu avec correction BGK, et européen).
 - `pricer/products/` : `CapitalProtectedNote`, `BarrierReverseConvertible`, `Autocall` (Phoenix ou Athena via `coupon_type` ; `PhoenixAutocall` est un alias).
 - `demo*.py` : une démo par produit, qui génère les graphiques de `images/`.
