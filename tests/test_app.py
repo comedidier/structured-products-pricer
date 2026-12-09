@@ -231,3 +231,23 @@ def test_autocall_airbag(app):
     app.checkbox(key="ac_airbag").check()
     cliquer_price(app, "form_ac")
     assert en_nombre(metrique(app, "Coupon au pair")) < coupon_sans
+
+
+
+def test_autocall_protection_quotidienne(app):
+    """Barrière quotidienne : coupon au pair plus élevé qu'avec la barrière à maturité."""
+    cliquer_price(app, "form_ac")
+    coupon_europeen = en_nombre(metrique(app, "Coupon au pair"))
+    app.radio(key="ac_prot_type").set_value("Quotidienne")
+    cliquer_price(app, "form_ac")
+    assert any("protection quotidienne" in c.value for c in app.caption)
+    assert en_nombre(metrique(app, "Coupon au pair")) > coupon_europeen
+
+
+def test_autocall_airbag_et_quotidienne_refuses(app):
+    cliquer_price(app, "form_ac")  # un premier résultat, qui ne doit pas rester affiché sous l'erreur
+    app.checkbox(key="ac_airbag").check()
+    app.radio(key="ac_prot_type").set_value("Quotidienne")
+    cliquer_price(app, "form_ac")
+    assert any("airbag" in e.value for e in app.error)
+    assert not app.metric

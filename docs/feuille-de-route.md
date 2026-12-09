@@ -63,7 +63,7 @@ Les étapes sont classées de la plus simple à la plus avancée.
   - cas limite avec formule fermée (coupon nul, jamais rappelé) : prix = 100 e^(-rT) − 100 / (B × S0) × Put(K = B × S0), sur les mêmes conventions d'actualisation ;
   - coupon au pair plus bas avec airbag.
 
-## Étape 5 : barrière de protection quotidienne ou européenne (autocall)
+## Étape 5 : barrière de protection quotidienne ou européenne (autocall) ✅ fait
 
 - Nouveau paramètre `protection_barrier_type: "european" | "daily"` (la reverse convertible le gère déjà).
 - Refuser `airbag=True` avec une barrière quotidienne, avec un message clair, et le tester (reporté de l'étape 4 bis : le paramètre n'existait pas encore).

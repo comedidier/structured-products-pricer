@@ -463,6 +463,10 @@ if produit == "Autocall":
         else:
             barriere_coupon = st.slider("Barrière de coupon (%)", 40, 100, 70, 5, key="ac_coupon") / 100
         protection = st.slider("Barrière de protection (%)", 30, 100, 60, 5, key="ac_prot") / 100
+        type_protection = st.radio(
+            "Observation de la protection", ["À maturité", "Quotidienne"], horizontal=True, key="ac_prot_type",
+            help="À maturité (européenne) : seul le niveau final compte. Quotidienne : la barrière est activée "
+                 "si une seule clôture passe dessous ; une fin à 80 % peut alors faire perdre de l'argent.")
         memoire = True if athena else st.checkbox("Effet mémoire", value=True, key="ac_mem")
         airbag = st.checkbox(
             "Effet airbag", value=False, key="ac_airbag",
@@ -470,6 +474,14 @@ if produit == "Autocall":
                  "fin à 45 % avec une barrière à 60 % -> remboursement de 100 × 45/60 = 75 au lieu de 45. "
                  "Plus de saut à la barrière, mais un coupon plus bas.")
         price = st.form_submit_button("Price", type="primary", use_container_width=True)
+
+    quotidienne = price and type_protection == "Quotidienne"
+    combinaison_refusee = price and airbag and quotidienne
+    if combinaison_refusee:
+        with col_resultat:
+            st.error("L'effet airbag n'est possible qu'avec une barrière de protection **à maturité**. "
+                     "Décochez l'airbag ou choisissez l'observation à maturité.")
+        price = False
 
     if price:
         marche, source_taux = construire_marche(saisie, maturite)
@@ -479,6 +491,7 @@ if produit == "Autocall":
         ac = Autocall(maturity=maturite, observation_frequency=frequence_par_an,
                       autocall_barrier=barriere_rappel, protection_barrier=protection,
                       no_call_periods=int(non_rappel), coupon_type=type_ac.lower(), memory=memoire, airbag=airbag,
+                      protection_barrier_type="daily" if quotidienne else "european",
                       **({"final_coupon_barrier": barriere_coupon} if athena else {"coupon_barrier": barriere_coupon}))
         niveaux = ac.autocall_levels()
         dates_rappel = dates[:-1][np.isfinite(niveaux[:-1])]  # dates où le rappel est possible
@@ -487,7 +500,12 @@ if produit == "Autocall":
         greeks = ac.greeks(marche, n_paths=N_PATHS)
         stats = ac.risk_stats(marche, n_paths=N_PATHS)
         perfs = np.linspace(0.2, 1.5, 400)
-        remboursement = ac.final_redemption(perfs)
+        if quotidienne:
+            jamais_touchee = np.where(perfs >= protection, 100.0, np.nan)  # impossible de finir sous la barrière
+            touchee = ac.final_redemption(perfs, path_min=np.zeros_like(perfs))
+            remboursement = jamais_touchee
+        else:
+            remboursement = ac.final_redemption(perfs)
         # À maturité : Phoenix = dernier coupon ; Athena = tous les coupons accumulés (n périodes)
         nb_coupons_final = len(dates) if athena else 1
         dernier_coupon = np.where(perfs >= barriere_coupon,
@@ -497,7 +515,8 @@ if produit == "Autocall":
                           "périodes écoulées." if athena else "Phoenix : versé à chaque date au-dessus de la barrière."))
         st.session_state[f"res_ac_{type_ac}"] = entete_resultat(
             marche, source_taux, saisie["marge"],
-            f"Autocall {type_ac} · Monte Carlo ({nombre(N_PATHS, 0)} trajectoires)") | {
+            f"Autocall {type_ac} · protection {'quotidienne' if quotidienne else 'à maturité'} · Monte Carlo "
+            f"({nombre(N_PATHS, 0)} trajectoires{', 252 pas par an' if quotidienne else ''})") | {
             "prix": [
                 ("Coupon au pair", pct(ac.coupon), aide_coupon),
                 ("Rappel anticipé", pct(stats["proba_rappel_total"], 1), "Probabilité risque-neutre d'un rappel avant maturité."),
@@ -518,7 +537,8 @@ if produit == "Autocall":
                          "Remboursement + coupons accumulés" if athena else "Remboursement + dernier coupon", "-")]
                 # Avec airbag, on montre aussi le remboursement sans airbag pour comparer
                 + ([(replace(ac, airbag=False).final_redemption(perfs) + dernier_coupon, "Sans airbag", "--")]
-                   if airbag else []),
+                   if airbag else [])
+                + ([(touchee + dernier_coupon, "Barrière touchée un jour", "--")] if quotidienne else []),
                 [(protection, "protection"), (barriere_coupon, "coupon final" if athena else "coupon")],
                 "À maturité, si le produit n'a pas été rappelé"
                 + ("" if athena else " (hors coupons mémorisés)")),
@@ -527,5 +547,6 @@ if produit == "Autocall":
                 "Barrière de coupon finale" if athena else "Barrière de coupon"),
         }
 
-    with col_resultat:
-        afficher_resultat(f"res_ac_{type_ac}")
+    if not combinaison_refusee:  # pas d'ancien résultat sous le message d'erreur
+        with col_resultat:
+            afficher_resultat(f"res_ac_{type_ac}")

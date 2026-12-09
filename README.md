@@ -10,7 +10,7 @@ Pricer de produits structurés en Python : formules fermées de Black-Scholes et
 - [x] Moteur Monte Carlo (mouvement brownien géométrique) validé contre Black-Scholes
 - [x] Note à capital garanti (avec cap optionnel et participation au pair)
 - [x] Reverse convertible à barrière (barrière quotidienne ou européenne, coupon au pair)
-- [x] Autocall Phoenix (coupons à mémoire, barrière de protection européenne)
+- [x] Autocall Phoenix (coupons à mémoire)
 - [x] Pricing au pair (participation ou coupon qui fait valoir le produit 100 % moins la marge)
 - [x] Greeks de l'autocall par bump & reprice (avec common random numbers)
 - [x] Interface Streamlit
@@ -20,6 +20,7 @@ Pricer de produits structurés en Python : formules fermées de Black-Scholes et
 - [x] Autocall : période de non-rappel et barrière de rappel dégressive (step-down), avec calendrier de rappel
 - [x] Autocall Athena (coupons « boule de neige » versés au rappel)
 - [x] Effet airbag sur l'autocall (perte calculée depuis la barrière de protection)
+- [x] Barrière de protection de l'autocall observée à maturité ou chaque jour
 
 ## Application
 
@@ -131,6 +132,14 @@ Option des deux autocalls (`airbag=True`) : sous la barrière de protection, la 
 À maturité, l'investisseur a vendu 100 / (B × S0) puts de strike B × S0, au lieu d'un put de strike S0 et d'une digitale. Le test le vérifie avec la formule fermée de Black-Scholes, dans le cas sans coupon ni rappel.
 
 Exemple sur Accor (Phoenix 5 ans, coupon 70 %, protection 60 %) : coupon au pair de 8,1 % avec airbag contre 10,9 % sans ; le remboursement moyen en cas de perte passe de 38,4 à 63,9.
+
+## Barrière de protection quotidienne
+
+Option des autocalls (`protection_barrier_type="daily"`) : la barrière est activée si **une seule clôture** depuis le strike passe dessous. À maturité, si le produit n'a pas été rappelé, l'investisseur subit la baisse dès que la barrière a été activée et que le sous-jacent finit sous 100 % : une fin à 80 % peut faire perdre de l'argent, ce qui est impossible avec une barrière à maturité.
+
+Simulation : 252 pas par an, par paquets de 20 000 trajectoires et une période d'observation à la fois, en ne gardant que les performances aux dates d'observation et le plus bas de chaque trajectoire. L'airbag est refusé avec cette barrière. Tests : sur les mêmes trajectoires, la barrière quotidienne ne rapporte jamais plus que l'européenne ; avec une barrière à 0, les deux sont identiques ; le coupon au pair est plus élevé.
+
+Exemple sur Accor (Phoenix 5 ans, coupon 70 %, protection 60 %) : coupon au pair de 12,0 % en quotidien contre 10,9 % à maturité ; probabilité de perte de 16,9 % contre 12,8 %.
 
 ## Installation
 

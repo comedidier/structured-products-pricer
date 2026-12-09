@@ -371,3 +371,97 @@ def test_airbag_coupon_au_pair_plus_bas():
         sans = Autocall(maturity=5, coupon_type=type_coupon)
         avec = replace(sans, airbag=True)
         assert avec.fair_coupon(MKT, n_paths=50_000) < sans.fair_coupon(MKT, n_paths=50_000)
+
+
+# --- Barrière de protection quotidienne ou européenne -------------------------------
+
+QUOTIDIEN = replace(AC, protection_barrier_type="daily")
+
+
+def pv_quotidien(produit, plus_bas, *trajectoire):
+    """Comme pv(), avec le plus bas de la trajectoire (barrière quotidienne)."""
+    return produit.cash_flows(np.array([trajectoire]), TAUX_ZERO, np.array([plus_bas]))["pv"][0]
+
+
+def test_quotidienne_fin_a_80_barriere_activee():
+    """Un jour sous 60 % puis fin à 80 % : perte (80), alors qu'en européen on récupère 100."""
+    trajectoire = (0.9, 0.65, 0.68, 0.80)  # sous la barrière de coupon (70 %) aux dates 2 et 3
+    assert pv_quotidien(QUOTIDIEN, 0.55, *trajectoire) == pytest.approx(2 + 80 + (2 + 2 + 2))
+    assert pv(AC, *trajectoire) == pytest.approx(2 + 100 + (2 + 2 + 2))
+
+
+def test_quotidienne_barriere_jamais_touchee():
+    """Fin à 65 % mais aucune clôture sous 60 % : capital protégé."""
+    assert pv_quotidien(QUOTIDIEN, 0.62, 0.9, 0.8, 0.75, 0.65) == pytest.approx(2 + 2 + 2 + 100)
+
+
+def test_quotidienne_activee_mais_remontee_au_dessus_de_100():
+    """Barrière touchée mais fin au-dessus de 100 % : remboursement de 100."""
+    assert pv_quotidien(QUOTIDIEN, 0.50, 0.6, 0.6, 0.6, 1.0) == pytest.approx(100 + 4 * 2)
+
+
+def test_quotidienne_sans_plus_bas_refusee():
+    with pytest.raises(ValueError, match="plus bas"):
+        pv(QUOTIDIEN, 0.9, 0.8, 0.7, 0.65)
+
+
+def test_quotidienne_moins_favorable_trajectoire_par_trajectoire():
+    """
+    Sur les mêmes trajectoires, la barrière quotidienne ne rapporte jamais plus que
+    l'européenne : prix quotidien <= prix européen.
+    """
+    quotidien = PhoenixAutocall(maturity=3, protection_barrier_type="daily")
+    europeen = replace(quotidien, protection_barrier_type="european")
+    perfs, plus_bas = quotidien.simulate(MKT, n_paths=20_000, seed=5)
+    pv_q = quotidien.cash_flows(perfs, MKT, plus_bas)["pv"]
+    pv_e = europeen.cash_flows(perfs, MKT)["pv"]
+    assert np.all(pv_q <= pv_e + 1e-12)
+    assert pv_q.mean() < pv_e.mean()
+
+
+def test_quotidienne_prix_inferieur_a_l_europeenne():
+    quotidien = PhoenixAutocall(maturity=5, protection_barrier_type="daily")
+    europeen = replace(quotidien, protection_barrier_type="european")
+    assert quotidien.price_mc(MKT, n_paths=50_000, seed=1)[0] < europeen.price_mc(MKT, n_paths=50_000, seed=1)[0]
+
+
+def test_barriere_a_zero_quotidienne_egale_europeenne():
+    """Protection à 0 : la barrière n'est jamais touchée, les deux produits sont identiques."""
+    quotidien = PhoenixAutocall(maturity=3, protection_barrier=0.0, protection_barrier_type="daily")
+    europeen = replace(quotidien, protection_barrier_type="european")
+    perfs, plus_bas = quotidien.simulate(MKT, n_paths=20_000, seed=5)
+    np.testing.assert_array_equal(quotidien.cash_flows(perfs, MKT, plus_bas)["pv"],
+                                  europeen.cash_flows(perfs, MKT)["pv"])
+
+
+def test_quotidienne_coupon_au_pair_plus_eleve():
+    """Plus de risque pour l'investisseur : il est payé par un coupon plus élevé."""
+    for type_coupon in ("phoenix", "athena"):
+        europeen = Autocall(maturity=5, coupon_type=type_coupon)
+        quotidien = replace(europeen, protection_barrier_type="daily")
+        assert quotidien.fair_coupon(MKT, n_paths=50_000) > europeen.fair_coupon(MKT, n_paths=50_000)
+
+
+def test_simulation_quotidienne_coherente():
+    """
+    Les perfs aux dates d'observation ont la bonne loi (moyenne e^((r-q)t)), le plus bas
+    est sous toutes les perfs observées, et le résultat ne dépend pas de la taille des paquets.
+    """
+    produit = PhoenixAutocall(maturity=2, protection_barrier_type="daily")
+    perfs, plus_bas = produit.simulate(MKT, n_paths=40_000, seed=3)
+    attendu = np.exp((MKT.rate - MKT.div_yield) * produit.observation_dates())
+    np.testing.assert_allclose(perfs.mean(axis=0), attendu, rtol=0.01)
+    assert np.all(plus_bas <= perfs.min(axis=1)) and np.all(plus_bas <= 1.0)
+    perfs2, plus_bas2 = produit.simulate(MKT, n_paths=40_000, seed=3, batch_size=40_000)
+    np.testing.assert_array_equal(perfs.shape, perfs2.shape)
+    np.testing.assert_allclose(plus_bas2.mean(), plus_bas.mean(), rtol=0.01)
+
+
+def test_airbag_refuse_avec_barriere_quotidienne():
+    with pytest.raises(ValueError, match="airbag.*européenne"):
+        PhoenixAutocall(airbag=True, protection_barrier_type="daily")
+
+
+def test_type_de_barriere_inconnu():
+    with pytest.raises(ValueError, match="protection_barrier_type"):
+        PhoenixAutocall(protection_barrier_type="weekly")
