@@ -1,0 +1,141 @@
+# Feuille de route : se rapprocher d'un pricer de banque
+
+Chaque étape est indépendante et doit être faite séparément :
+code, tests, `pytest` vert, app vérifiée, puis un commit.
+Les étapes sont classées de la plus simple à la plus avancée.
+
+---
+
+## Étape 1 : recherche de n'importe quel sous-jacent
+
+**Objectif** : taper un nom ou un ticker (« apple », « TTE », « Nestlé ») et choisir parmi les résultats.
+
+- Recherche via `yf.Search(requete, max_results=10).quotes` (vérifier que la version installée de yfinance le propose). Garder les résultats de type `EQUITY` ; les indices et ETF sont optionnels.
+- Afficher pour chaque résultat : nom, ticker, place de cotation et **devise de cotation**.
+- Garder la liste du CAC 40 comme accès rapide (favoris).
+- **Piège** : Yahoo cote les actions de Londres en **pence (GBp)** et non en livres (GBP). Il faut diviser le spot et les dividendes par 100 et traiter la devise comme GBP.
+- Mettre les résultats de recherche en cache.
+- Tests (hors ligne) : la fonction qui filtre et met en forme les résultats de recherche, et la conversion GBp → GBP.
+
+## Étape 2 : dernier cours disponible
+
+> Source : on reste sur **Yahoo Finance (yfinance)**. Boursorama ne propose pas d'API publique, et récupérer ses pages automatiquement (scraping) est fragile et contraire à ses conditions d'utilisation. Les API gratuites sérieuses (Twelve Data, Alpha Vantage…) couvrent mal ou pas du tout Euronext dans leur offre gratuite. Le temps réel Euronext est payant : les banques passent par Bloomberg ou Refinitiv. Si besoin plus tard, prévoir une source de secours avec clé API, stockée dans une variable d'environnement et **jamais commitée sur GitHub**.
+
+- Spot = `Ticker.fast_info["last_price"]`, avec l'heure du dernier échange. Si la valeur n'est pas disponible, revenir à la dernière clôture.
+- Afficher clairement « Dernier cours (différé) » avec l'horodatage : les données Yahoo sont **différées** (environ 15 minutes sur Euronext).
+- La vol historique et les dividendes restent calculés sur les **clôtures**.
+- À savoir : dans une vraie banque, le strike d'un produit est fixé sur le **cours de clôture officiel de la date de strike**. Le dernier cours sert au pricing indicatif en cours de séance.
+
+## Étape 3 : période de non-rappel (autocall)
+
+- Nouveau paramètre `no_call_periods: int = 0` : pas de rappel automatique aux N premières dates d'observation.
+- Pendant cette période, les coupons Phoenix restent observés normalement. Seul le rappel est désactivé.
+- Bonus : barrière de rappel **dégressive** (step-down), par exemple 100 % puis −2 % par an. Accepter une liste de niveaux, un par date d'observation.
+- Tests :
+  - avec `no_call_periods = 4`, la probabilité de rappel aux 4 premières dates vaut exactement 0 ;
+  - si toutes les dates sont en non-rappel, le produit vaut exactement le même produit avec une barrière de rappel infinie, sur les mêmes tirages ;
+  - le step-down avec une liste constante donne le même prix que la barrière fixe.
+
+## Étape 4 : autocall Athena
+
+**Définition** : pas de coupon périodique. Le coupon n'est versé qu'**au moment du rappel**, multiplié par le nombre de périodes écoulées (effet « boule de neige »).
+- Rappel à la date i (perf ≥ barrière de rappel) : 100 + i × coupon de la période.
+- À maturité, si jamais rappelé :
+  - perf ≥ barrière de coupon finale (souvent égale à la barrière de rappel) : 100 + n × coupon ;
+  - barrière de protection ≤ perf < barrière finale : 100 ;
+  - perf < barrière de protection : 100 × perf.
+- Implémentation conseillée : une classe générale `Autocall` avec `coupon_type: "phoenix" | "athena"` (garder `PhoenixAutocall` comme alias pour ne rien casser), et un paramètre `final_coupon_barrier`.
+- **Point clé à tester** : sans période de non-rappel, un Athena est **exactement** un Phoenix avec effet mémoire dont la barrière de coupon est égale à la barrière de rappel. Le test doit vérifier l'égalité sur les mêmes trajectoires.
+- Avec une période de non-rappel, l'équivalence ne tient plus : l'Athena ne verse rien pendant le non-rappel.
+- Tests à la main : rappel à la 3e date → 100 + 3 coupons ; jamais rappelé et fin à 65 % avec protection 60 % → 100 sans coupon.
+
+### Étape 4 bis : effet airbag (Athena et Phoenix)
+
+**Définition** : sous la barrière de protection, la perte n'est plus calculée depuis 100, mais **depuis la barrière**.
+- Sans airbag (barrière à 60 %, fin à 45 %) : remboursement de 45.
+- Avec airbag : remboursement de 100 × 45 % / 60 % = 75.
+- Le remboursement devient **continu** : plus de « saut » entre 60 et 59,9 %. Le produit est plus confortable pour l'investisseur et plus facile à couvrir pour la banque, mais le coupon est plus bas.
+- Décomposition à maturité : on vend (nominal / (B × S0)) puts de strike B × S0, au lieu d'un put de strike S0 plus une digitale.
+- Paramètre : `airbag: bool = False`, utilisable avec le Phoenix et l'Athena. À réserver à la barrière **européenne** (refuser la combinaison avec une barrière quotidienne, avec un message clair).
+- Tests :
+  - trajectoire à la main : fin à 45 %, barrière à 60 % → 75 ;
+  - continuité : remboursement à 60 % ≈ remboursement à 59,99 % ;
+  - cas limite avec formule fermée (coupon nul, jamais rappelé) : prix = 100 e^(-rT) − 100 / (B × S0) × Put(K = B × S0), sur les mêmes conventions d'actualisation ;
+  - coupon au pair plus bas avec airbag.
+
+## Étape 5 : barrière de protection quotidienne ou européenne (autocall)
+
+- Nouveau paramètre `protection_barrier_type: "european" | "daily"` (la reverse convertible le gère déjà).
+- Barrière quotidienne : elle est activée si **une clôture quotidienne** depuis le strike est passée sous la barrière. À maturité, si le produit n'a pas été rappelé :
+  - barrière activée **et** perf finale < 100 % : remboursement de 100 × perf ;
+  - sinon : 100.
+  Contrairement au cas européen, une fin à 80 % peut faire perdre de l'argent.
+- Simulation : 252 pas par an, observations tous les 252 / fréquence pas, par **paquets** de 20 000 trajectoires. On ne garde que les performances aux dates d'observation et le minimum courant.
+- Tests :
+  - prix avec barrière quotidienne ≤ prix avec barrière européenne (la quotidienne est moins favorable à l'investisseur) ;
+  - avec une barrière de protection à 0, les deux sont égaux ;
+  - coupon au pair plus élevé en quotidien.
+
+## Étape 6 : date de strike dans le futur et best strike
+
+**Strike dans le futur (« forward start »)** : le niveau initial n'est pas encore connu, mais tout le produit est exprimé en % de ce niveau, donc on peut le pricer dès aujourd'hui.
+- Tous les flux sont décalés de (date de strike − aujourd'hui) et actualisés depuis aujourd'hui. Le taux est lu sur la courbe à la bonne maturité (délai avant le strike + maturité).
+- Dans le modèle (GBM, paramètres constants), la performance après le strike ne dépend pas du niveau au strike. Le prix d'un forward start ne diffère donc que par l'actualisation et les taux. C'est une bonne vérification : un test doit le montrer.
+- Saisie : date de strike ≥ aujourd'hui (refuser une date passée), avec un calendrier d'observations construit à partir de cette date.
+
+**Best strike (lookback)** : le niveau initial n'est pas le cours du jour de strike, mais **le plus bas** des cours observés pendant une période après le lancement (ex. clôtures quotidiennes pendant 3 mois, ou une observation par mois).
+- Toutes les barrières (rappel, coupon, protection) sont exprimées en % de ce niveau.
+- Le niveau de référence est plus bas, donc le produit est plus favorable à l'investisseur : rappel plus probable, coupons plus souvent payés, protection mieux placée. Le **coupon au pair baisse**.
+- Paramètres : `lookback_period` (en années ou en mois) et `lookback_frequency` (quotidienne ou mensuelle). La première date d'observation tombe après la fin de la période de lookback.
+- Simulation : ajouter dans `monte_carlo.py` une fonction qui simule sur une **grille de dates quelconque** (dates du lookback, puis dates d'observation), par exemple `simulate_gbm_on_grid(S0, r, q, sigma, times, n_paths, seed)`. On simule le niveau depuis aujourd'hui, on prend le minimum sur la période de lookback, et on calcule les performances par rapport à ce minimum.
+- Tests :
+  - lookback de durée nulle → même prix que sans lookback ;
+  - le coupon au pair baisse quand la période de lookback s'allonge ;
+  - le niveau de référence est toujours ≤ le cours au début de la période ;
+  - `simulate_gbm_on_grid` avec une grille régulière donne les mêmes résultats que `simulate_gbm`.
+
+## Étape 7 : devises (EUR, USD, GBP, CHF)
+
+**7a. Produit dans la devise du sous-jacent** (Apple → USD, Nestlé → CHF) : il faut seulement la courbe de taux de cette devise.
+- EUR : courbe BCE (déjà en place).
+- USD : courbe des taux du Trésor américain (données quotidiennes publiques sur home.treasury.gov). À défaut, les indices Yahoo `^IRX` (3 mois), `^FVX` (5 ans), `^TNX` (10 ans).
+- GBP (Bank of England) et CHF (BNS, data.snb.ch) : sources plus difficiles à automatiser. Commencer par un taux saisi à la main, clairement signalé dans l'app.
+
+**7b. Produit dans une autre devise que le sous-jacent = quanto** (ex. autocall sur Apple, payé en EUR, sans risque de change pour l'investisseur) :
+- La performance est calculée en devise locale et payée en devise du produit, sans conversion.
+- Le drift du sous-jacent devient : r(devise du sous-jacent) − q − ρ σ_S σ_FX
+  - σ_FX : vol historique du taux de change ;
+  - ρ : corrélation historique entre les rendements de l'action (en devise locale) et ceux du taux de change, exprimé en **devise du produit par unité de devise du sous-jacent**. Pour Apple payé en EUR, c'est EUR par USD, donc l'inverse de `EURUSD=X`. **Attention au sens du taux de change : c'est l'erreur classique.**
+- Actualisation avec la courbe de la devise du produit.
+- Aligner les dates avant de calculer ρ (jours fériés différents selon les marchés).
+- Tests : avec ρ = 0 ou σ_FX = 0, seul l'écart de taux joue ; la correction de drift a le bon signe.
+
+## Étape 8 (en pause) : rappel au gré de l'émetteur (callable), note à capital garanti et reverse convertible
+
+> Mise de côté pour le moment. On y reviendra plus tard.
+
+**Définition** : à chaque date de rappel (après une éventuelle période de non-rappel), l'émetteur **peut** rembourser le produit au prix de rappel (ex. 100 % + coupon du jour). Il le fait quand c'est dans son intérêt : quand ce qu'il doit encore payer vaut plus que le prix de rappel. C'est une option **bermudéenne** détenue par l'émetteur. L'investisseur l'a vendue, et il est payé par un coupon ou une participation plus élevés.
+
+**Méthode : Longstaff-Schwartz (Monte Carlo + régression)**
+1. Simuler les trajectoires et calculer les flux sans rappel.
+2. Remonter le temps depuis la dernière date de rappel. Pour chaque date, régresser les flux futurs actualisés sur des fonctions de l'état (perf, perf², et un indicateur de barrière activée pour la reverse convertible quotidienne) pour estimer la **valeur de continuation**.
+3. L'émetteur rappelle si prix de rappel < valeur de continuation estimée. On met alors à jour les flux de la trajectoire.
+4. Utiliser deux jeux de trajectoires indépendants, un pour estimer la régression et un pour pricer, pour éviter de « voir le futur ».
+
+À savoir : une règle de rappel estimée n'est jamais parfaitement optimale. Comme l'émetteur rappelle « trop mal », le prix obtenu pour l'investisseur est légèrement **surestimé** (borne haute).
+
+- Note à capital garanti : l'émetteur rappelle quand le sous-jacent a beaucoup monté, ce qui plafonne en pratique la hausse de l'investisseur.
+- Reverse convertible : l'émetteur rappelle quand le coupon devient trop cher par rapport au marché (sous-jacent en hausse ou vol en baisse).
+- Tests :
+  - **valider d'abord le moteur** sur un put américain classique (Longstaff-Schwartz 2001 : S = 36, K = 40, r = 6 %, σ = 20 %, T = 1, prix de référence ≈ 4,48) ;
+  - prix callable ≤ prix non callable ;
+  - prix de rappel très élevé → égal au produit non callable ;
+  - coupon (ou participation) au pair plus élevé si callable.
+
+## Idées pour la suite (ce que font les vrais pricers)
+
+- **Worst-of** sur plusieurs actions, avec simulation corrélée (décomposition de Cholesky) : c'est le format le plus vendu.
+- **Vol implicite et smile** à la place de la vol historique.
+- **Solveur général** : choisir le paramètre à résoudre (coupon, barrière, prix d'émission) et fixer les autres.
+- **Term sheet en PDF** généré automatiquement.
+- **Prix bid/ask** sur le marché secondaire.
