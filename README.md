@@ -15,12 +15,13 @@ Pricer de produits structurés en Python : formules fermées de Black-Scholes et
 - [x] Greeks de l'autocall par bump & reprice (avec common random numbers)
 - [x] Interface Streamlit
 - [x] Données de marché automatiques sur les actions du CAC 40 (Yahoo Finance, courbe des taux BCE)
+- [x] Recherche de n'importe quelle action par nom ou ticker, avec sa devise de cotation
 
 ## Application
 
 L'application Streamlit fonctionne comme un pricer de desk :
 
-1. on choisit le sous-jacent parmi les actions du CAC 40 ;
+1. on choisit le sous-jacent : parmi les favoris du CAC 40, ou en recherchant n'importe quelle action par nom ou ticker (« apple », « TTE », « Nestlé ») ; chaque résultat affiche son ticker, sa place de cotation et sa devise ;
 2. les données de marché sont téléchargées automatiquement et affichées avec leur source et leur date ;
 3. on règle les paramètres du produit (et, si besoin, on corrige à la main les données de marché) ;
 4. le calcul ne se lance qu'au clic sur **Price** : coupon ou participation au pair, greeks, probabilités, heure du pricing et nombre de simulations.
@@ -41,7 +42,9 @@ streamlit run app.py
 | Taux sans risque | taux zéro-coupon interpolé linéairement à la maturité du produit | [BCE](https://data.ecb.europa.eu/) : courbe des obligations d'État AAA de la zone euro (série `YC.B.U2.EUR.4F.G_N_A.SV_C_YM.SR_*`, modèle de Svensson, taux continus) |
 | Spread de l'émetteur | 50 bp par défaut | saisie manuelle |
 
-Les données sont mises en cache une heure. Si Yahoo Finance ou la BCE ne répondent pas, l'application utilise des valeurs de secours (taux par défaut de 2,5 %) et le signale ; toutes les valeurs restent modifiables à la main.
+Les prix sont exprimés dans la devise de cotation de l'action. Yahoo cote les actions de Londres en **pence (GBp)** : cours et dividendes sont divisés par 100 et traités en livres (GBP). Même traitement pour les cents sud-africains (ZAc) et les agorot israéliens (ILA).
+
+Les données et les résultats de recherche sont mis en cache une heure. Si Yahoo Finance ou la BCE ne répondent pas, l'application utilise des valeurs de secours (taux par défaut de 2,5 %) et le signale ; toutes les valeurs restent modifiables à la main.
 
 La liste des 40 sociétés est dans `pricer/data/cac40.py` : c'est la composition en vigueur depuis la révision du 22 décembre 2025. Euronext révise l'indice chaque trimestre, la liste est donc à mettre à jour. ArcelorMittal n'a pas de cotation parisienne sur Yahoo Finance : on utilise sa cotation d'Amsterdam (`MT.AS`).
 
@@ -145,6 +148,7 @@ demo.py                # démo et graphique de convergence
 - Dividende estimé sur les 12 derniers mois : un desk utiliserait les dividendes futurs anticipés (futures sur dividendes, consensus des analystes).
 - Taux et dividendes constants sur la durée du produit : le taux est celui de la courbe à la maturité, sans structure par terme dans la simulation.
 - Taux sans risque sur la courbe des États AAA : les banques actualisent plutôt sur la courbe €STR (OIS).
+- **Une seule courbe de taux, en euros** : pour une action cotée dans une autre devise (USD, GBP, CHF...), l'application le signale et il faut saisir le taux de cette devise à la main.
 - Données Yahoo Finance gratuites, sans garantie : cours parfois manquants ou corrigés après coup.
 - Un seul sous-jacent : les produits worst-of sur panier nécessiteront une simulation corrélée.
 - Autocall : pas de barrière de rappel dégressive (step-down) ni de période de non-rappel pour l'instant.

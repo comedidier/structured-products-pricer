@@ -148,3 +148,90 @@ def test_telechargement_ignore_la_ligne_sans_cours(monkeypatch):
     assert donnees["date"] == attendu.index[-1].date().isoformat()
     assert np.isfinite(donnees["vol"]) and donnees["vol"] > 0
     assert donnees["dividendes_12m"] == pytest.approx(2.0)
+
+
+# ----------------------------------------------------------------------
+# Devises cotées en sous-unités (pence, cents...)
+# ----------------------------------------------------------------------
+def test_conversion_des_devises():
+    assert md.normalize_currency("GBp") == ("GBP", 100)
+    assert md.normalize_currency("ZAc") == ("ZAR", 100)
+    assert md.normalize_currency("EUR") == ("EUR", 1)
+    assert md.normalize_currency("USD") == ("USD", 1)
+
+
+class FauxTickerLondres(FauxTicker):
+    """Même historique que FauxTicker, mais coté en pence comme à Londres."""
+    history_metadata = {"currency": "GBp"}
+
+
+class FauxTickerParis(FauxTicker):
+    history_metadata = {"currency": "EUR"}
+
+
+def test_pence_convertis_en_livres(monkeypatch):
+    import yfinance
+    monkeypatch.setattr(yfinance, "Ticker", FauxTickerParis)
+    en_euros = md.fetch_equity_data("FAUX.PA")
+    monkeypatch.setattr(yfinance, "Ticker", FauxTickerLondres)
+    en_pence = md.fetch_equity_data("FAUX.L")
+
+    assert en_pence["devise"] == "GBP" and en_pence["devise_cotation"] == "GBp"
+    assert en_pence["spot"] == pytest.approx(en_euros["spot"] / 100)  # 100 pence = 1 livre
+    assert en_pence["dividendes_12m"] == pytest.approx(en_euros["dividendes_12m"] / 100)
+    # Vol et taux de dividende ne dépendent que de rapports : inchangés
+    assert en_pence["vol"] == pytest.approx(en_euros["vol"])
+    assert en_pence["div_yield"] == pytest.approx(en_euros["div_yield"])
+
+
+# ----------------------------------------------------------------------
+# Recherche de sous-jacents (résultats Yahoo fictifs)
+# ----------------------------------------------------------------------
+QUOTES = [
+    {"symbol": "AAPL", "longname": "Apple Inc.", "shortname": "Apple Inc.", "quoteType": "EQUITY",
+     "exchange": "NMS", "exchDisp": "NASDAQ"},
+    {"symbol": "SAAPL=F", "shortname": "Apple futures", "quoteType": "FUTURE", "exchDisp": "CME"},
+    {"symbol": "TTEQ", "shortname": "Tech ETF", "quoteType": "ETF", "exchDisp": "NASDAQ"},
+    {"symbol": "VOD.L", "longname": None, "shortname": "VODAFONE GROUP PLC", "quoteType": "EQUITY",
+     "exchange": "LSE", "exchDisp": "London"},
+    {"symbol": "XYZ", "quoteType": "EQUITY", "exchange": "ABC"},  # nom et place manquants
+]
+DEVISES = {"AAPL": "USD", "VOD.L": "GBp"}
+
+
+def test_recherche_garde_seulement_les_actions():
+    resultats = md.format_search_results(QUOTES, DEVISES)
+    assert [r["ticker"] for r in resultats] == ["AAPL", "VOD.L", "XYZ"]
+
+
+def test_recherche_met_en_forme_les_resultats():
+    apple, vodafone, xyz = md.format_search_results(QUOTES, DEVISES)
+    assert apple == {"ticker": "AAPL", "nom": "Apple Inc.", "place": "NASDAQ",
+                     "devise_cotation": "USD", "devise": "USD"}
+    assert vodafone["nom"] == "VODAFONE GROUP PLC"  # pas de nom long : on prend le nom court
+    assert vodafone["devise"] == "GBP" and vodafone["devise_cotation"] == "GBp"
+    assert xyz["nom"] == "XYZ" and xyz["place"] == "ABC" and xyz["devise"] == "?"
+
+
+def test_libelle_des_resultats():
+    apple, vodafone, _ = md.format_search_results(QUOTES, DEVISES)
+    assert md.result_label(apple) == "AAPL · NASDAQ · USD — Apple Inc."
+    assert md.result_label(vodafone) == "VOD.L · London · GBP (cotée en GBp) — VODAFONE GROUP PLC"
+
+
+def test_recherche_sans_internet(monkeypatch):
+    """search_underlyings avec un faux yf.Search et un faux yf.Ticker."""
+    import yfinance
+
+    class FauxSearch:
+        def __init__(self, requete, max_results):
+            self.quotes = QUOTES
+
+    class FauxTickerDevise:
+        def __init__(self, ticker):
+            self.fast_info = {"currency": DEVISES.get(ticker, "EUR")}
+
+    monkeypatch.setattr(yfinance, "Search", FauxSearch)
+    monkeypatch.setattr(yfinance, "Ticker", FauxTickerDevise)
+    resultats = md.search_underlyings("apple")
+    assert [(r["ticker"], r["devise"]) for r in resultats] == [("AAPL", "USD"), ("VOD.L", "GBP"), ("XYZ", "EUR")]

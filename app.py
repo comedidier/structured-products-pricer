@@ -26,7 +26,8 @@ N_PATHS = 50_000  # trajectoires Monte Carlo (compromis précision / vitesse)
 SPREAD_DEFAUT_BP = 50
 MARGE_DEFAUT = 1.0  # en %
 # Valeurs de secours si Yahoo Finance ne répond pas
-MARCHE_SECOURS = {"spot": 100.0, "vol": 0.20, "div_yield": 0.0, "dividendes_12m": 0.0, "date": None}
+MARCHE_SECOURS = {"spot": 100.0, "vol": 0.20, "div_yield": 0.0, "dividendes_12m": 0.0, "date": None,
+                  "devise": "EUR", "devise_cotation": "EUR"}
 
 st.set_page_config(page_title="Pricer de produits structurés", layout="wide")
 
@@ -87,20 +88,45 @@ def donnees_action(ticker):
     return market_data.fetch_equity_data(ticker)
 
 
+@st.cache_data(ttl=3600, show_spinner="Recherche sur Yahoo Finance…")
+def recherche(requete):
+    return market_data.search_underlyings(requete)
+
+
 @st.cache_data(ttl=3600, show_spinner="Téléchargement de la courbe des taux (BCE)…")
 def courbe_bce():
     return market_data.fetch_ecb_curve()
 
 
 st.sidebar.header("Sous-jacent")
-nom, ticker = st.sidebar.selectbox("Action du CAC 40", CAC40, format_func=lambda x: f"{x[0]} ({x[1]})")
-st.sidebar.caption("Composition du CAC 40 en vigueur depuis le 22/12/2025.")
+mode = st.sidebar.radio("Choix", ["Favoris CAC 40", "Recherche"], horizontal=True, key="mode_sous_jacent")
+
+if mode == "Favoris CAC 40":
+    nom, ticker = st.sidebar.selectbox("Action du CAC 40", CAC40, format_func=lambda x: f"{x[0]} ({x[1]})")
+    devise_attendue = "EUR"
+    st.sidebar.caption("Composition du CAC 40 en vigueur depuis le 22/12/2025.")
+else:
+    requete = st.sidebar.text_input("Nom ou ticker", placeholder="ex : apple, TTE, Nestlé", key="requete")
+    if not requete.strip():
+        st.info("Tapez le nom ou le ticker d'une action dans la barre latérale (ex : apple, TTE, Nestlé).")
+        st.stop()  # rien d'autre à afficher tant qu'aucun sous-jacent n'est choisi
+    try:
+        resultats = recherche(requete.strip())
+    except Exception as erreur:
+        st.sidebar.error(f"Recherche Yahoo Finance indisponible ({erreur}).")
+        st.stop()
+    if not resultats:
+        st.sidebar.warning(f"Aucune action trouvée pour « {requete} ».")
+        st.stop()
+    choix = st.sidebar.selectbox("Résultats", resultats, format_func=market_data.result_label)
+    nom, ticker, devise_attendue = choix["nom"], choix["ticker"], choix["devise"]
+    st.sidebar.caption("Actions uniquement (ni ETF, ni indices, ni futures).")
 
 try:
     action = donnees_action(ticker)
     source_action = "Yahoo Finance"
 except Exception as erreur:
-    action = MARCHE_SECOURS
+    action = MARCHE_SECOURS | {"devise": devise_attendue, "devise_cotation": devise_attendue}
     source_action = "valeur de secours, à saisir à la main"
     st.sidebar.error(f"Données Yahoo Finance indisponibles pour {ticker} ({erreur}). "
                      "Valeurs de secours utilisées : saisissez-les dans le formulaire.")
@@ -123,7 +149,8 @@ def taux_sans_risque(maturite):
 # En-tête et encadré « Données de marché »
 # ----------------------------------------------------------------------
 st.title("Pricer de produits structurés")
-st.caption(f"Sous-jacent : **{nom}** ({ticker}) — nominal 100, probabilités risque-neutres.")
+devise = action.get("devise") or devise_attendue
+st.caption(f"Sous-jacent : **{nom}** ({ticker}) — devise {devise} — nominal 100, probabilités risque-neutres.")
 
 with st.container(border=True):
     st.subheader("Données de marché")
@@ -132,9 +159,9 @@ with st.container(border=True):
     st.dataframe({
         "Paramètre": ["Spot", "Volatilité", "Dividende", "Taux sans risque", "Spread émetteur"],
         "Valeur": [
-            f"{nombre(action['spot'])} €",
+            f"{nombre(action['spot'])} {devise}",
             pct(action["vol"]),
-            f"{pct(action['div_yield'])} ({nombre(action['dividendes_12m'])} € sur 12 mois)",
+            f"{pct(action['div_yield'])} ({nombre(action['dividendes_12m'], 3)} {devise} sur 12 mois)",
             taux_affiches,
             f"{SPREAD_DEFAUT_BP} bp",
         ],
@@ -142,7 +169,8 @@ with st.container(border=True):
             f"{source_action} — dernière clôture",
             f"{source_action} — vol historique 1 an",
             f"{source_action} — dividendes 12 mois",
-            "BCE — courbe AAA zone euro" if courbe else "taux par défaut",
+            ("BCE — courbe AAA zone euro" if courbe else "taux par défaut")
+            + ("" if devise == "EUR" else f" ⚠️ taux EUR, sous-jacent en {devise}"),
             "saisie manuelle",
         ],
         "Date": [date_fr(action["date"])] * 3 + [date_courbe, "—"],
@@ -153,6 +181,15 @@ with st.container(border=True):
         "qui dépend du strike et de la maturité (smile) : les prix affichés ici sont indicatifs.",
         icon="⚠️",
     )
+    if devise != "EUR":
+        st.warning(
+            f"**Sous-jacent en {devise} : le taux affiché est un taux en euros.** Le prix d'un produit "
+            f"en {devise} doit utiliser la courbe de taux {devise}. En attendant la gestion des devises, "
+            f"saisissez le taux {devise} à la main dans le champ « Taux » du formulaire.",
+            icon="💱",
+        )
+    if action.get("devise_cotation", devise) != devise:
+        st.caption(f"Cotation Yahoo en {action['devise_cotation']} : cours et dividendes convertis en {devise}.")
     st.caption("Vol : écart-type des rendements log quotidiens × √252. Dividende : dividendes des 12 derniers mois "
                "/ spot, converti en taux continu. Taux : courbe zéro-coupon BCE des obligations d'État AAA "
                "de la zone euro, interpolée à la maturité du produit. Toutes les valeurs sont modifiables "
@@ -166,7 +203,7 @@ def saisie_marche(prefixe):
     """
     st.markdown("**Marché** (modifiable)")
     c1, c2, c3 = st.columns(3)
-    spot = c1.number_input("Spot (€)", min_value=0.01, value=round(action["spot"], 2),
+    spot = c1.number_input(f"Spot ({devise})", min_value=0.01, value=round(action["spot"], 2),
                            key=f"{prefixe}_spot_{ticker}")
     vol = c2.number_input("Vol historique (%)", 1.0, 150.0, round(100 * action["vol"], 2), 0.5,
                           key=f"{prefixe}_vol_{ticker}")
@@ -204,7 +241,7 @@ def afficher_resultat(cle):
         m = resultat["marche"]
         st.caption(
             f"Pricé le {resultat['heure']} · {resultat['methode']} · "
-            f"spot {nombre(m.spot)} €, vol {pct(m.vol)}, dividende {pct(m.div_yield)}, "
+            f"spot {nombre(m.spot)} {devise}, vol {pct(m.vol)}, dividende {pct(m.div_yield)}, "
             f"taux {pct(m.rate, 3)} ({resultat['source_taux']}), spread {m.funding_spread * 10_000:.0f} bp, "
             f"marge {pct(resultat['marge'])}"
         )

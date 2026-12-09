@@ -13,7 +13,7 @@ Côme débute en Python : explique ce que tu fais, en français, et privilégie 
 - `pricer/black_scholes.py` : prix et greeks Black-Scholes (dividende continu).
 - `pricer/monte_carlo.py` : simulation GBM, pricing européen Monte Carlo.
 - `pricer/market.py` : dataclass `Market` (spot, rate, div_yield, vol, funding_spread).
-- `pricer/market_data.py` : données de marché automatiques. Calculs purs (vol historique, dividende, interpolation de la courbe) séparés des téléchargements (yfinance, API BCE) pour être testés hors ligne.
+- `pricer/market_data.py` : données de marché automatiques et recherche de sous-jacents. Calculs purs (vol historique, dividende, interpolation de la courbe, mise en forme de la recherche, devises GBp → GBP) séparés des téléchargements (yfinance, API BCE) pour être testés hors ligne.
 - `pricer/data/cac40.py` : composition du CAC 40 (nom, ticker Yahoo). À mettre à jour à chaque révision trimestrielle d'Euronext.
 - `pricer/barriers.py` : puts down-and-in (continu avec correction BGK, et européen).
 - `pricer/products/` : `CapitalProtectedNote`, `BarrierReverseConvertible`, `PhoenixAutocall`.
@@ -27,6 +27,8 @@ Côme débute en Python : explique ce que tu fais, en français, et privilégie 
 - Greeks : vega par point de vol, theta par jour, delta de l'autocall pour +1 % de spot.
 
 ## Prochaines étapes
+Suivre `docs/feuille-de-route.md`, une étape à la fois (code, tests, pytest vert, app vérifiée, commit).
+
 1. ~~Repo Git + publication sur GitHub.~~ Fait : github.com/comedidier/structured-products-pricer
 2. ~~App Streamlit (`app.py`).~~ Fait. Greeks de la reverse convertible à ajouter.
 3. Extensions : step-down et période de non-rappel sur l'autocall, worst-of sur panier, smile de vol, README en anglais.

@@ -91,22 +91,100 @@ def parse_ecb_csv(text):
     return curve, max(dates)
 
 
+# Devises cotées en sous-unités sur Yahoo : (vraie devise, diviseur).
+# Ex : Londres cote en pence (GBp) et non en livres (GBP) : 250 GBp = 2,50 GBP.
+SUBUNIT_CURRENCIES = {
+    "GBp": ("GBP", 100),  # pence (Londres)
+    "GBX": ("GBP", 100),  # autre code des pence
+    "ZAc": ("ZAR", 100),  # cents sud-africains (Johannesburg)
+    "ILA": ("ILS", 100),  # agorot israéliens (Tel-Aviv)
+}
+
+
+def normalize_currency(currency):
+    """
+    Devise de cotation Yahoo -> (devise à utiliser, diviseur à appliquer aux prix).
+    'GBp' -> ('GBP', 100) ; 'EUR' -> ('EUR', 1).
+    """
+    return SUBUNIT_CURRENCIES.get(currency, (currency, 1))
+
+
+def format_search_results(quotes, currencies):
+    """
+    Met en forme les résultats de recherche Yahoo.
+
+    quotes     : liste de dictionnaires renvoyés par yf.Search(...).quotes
+    currencies : {ticker: devise de cotation Yahoo} (ex : {"VOD.L": "GBp"})
+    Ne garde que les actions (quoteType EQUITY) : pas de futures, d'ETF ni d'indices.
+    Renvoie une liste de dictionnaires {ticker, nom, place, devise_cotation, devise}.
+    """
+    resultats = []
+    for quote in quotes:
+        if quote.get("quoteType") != "EQUITY" or not quote.get("symbol"):
+            continue
+        ticker = quote["symbol"]
+        devise_cotation = currencies.get(ticker) or "?"
+        resultats.append({
+            "ticker": ticker,
+            "nom": quote.get("longname") or quote.get("shortname") or ticker,
+            "place": quote.get("exchDisp") or quote.get("exchange") or "?",
+            "devise_cotation": devise_cotation,
+            "devise": normalize_currency(devise_cotation)[0],
+        })
+    return resultats
+
+
+def result_label(resultat):
+    """
+    Libellé affiché dans la liste : 'VOD.L · London · GBP (cotée en GBp) — Vodafone Group'.
+    Ticker, place et devise d'abord : la liste étant étroite, c'est la fin du nom qui est coupée.
+    """
+    devise = resultat["devise"]
+    if resultat["devise_cotation"] != devise:
+        devise += f" (cotée en {resultat['devise_cotation']})"
+    return f"{resultat['ticker']} · {resultat['place']} · {devise} — {resultat['nom']}"
+
+
 # ----------------------------------------------------------------------
 # Téléchargements
 # ----------------------------------------------------------------------
+def search_underlyings(query, max_results=10):
+    """Recherche d'actions par nom ou ticker sur Yahoo Finance (ex : 'apple', 'TTE', 'Nestlé')."""
+    import yfinance as yf
+
+    quotes = yf.Search(query, max_results=max_results).quotes
+    # La recherche ne donne pas la devise : on la demande pour chaque action trouvée.
+    currencies = {}
+    for quote in quotes:
+        if quote.get("quoteType") == "EQUITY":
+            try:
+                currencies[quote["symbol"]] = yf.Ticker(quote["symbol"]).fast_info["currency"]
+            except Exception:
+                currencies[quote["symbol"]] = None  # devise inconnue : affichée « ? »
+    return format_search_results(quotes, currencies)
+
+
 def fetch_equity_data(ticker):
     """
-    Spot, vol historique 1 an et dividende d'une action, via Yahoo Finance.
+    Spot, vol historique 1 an, dividende et devise d'une action, via Yahoo Finance.
+    Les prix sont renvoyés dans la vraie devise (en GBP et non en pence pour Londres).
     Lève une exception si les données sont indisponibles (pas de réseau, ticker inconnu).
     """
     import yfinance as yf  # importé ici : les calculs ci-dessus n'en ont pas besoin
 
-    histo = yf.Ticker(ticker).history(period="13mo", auto_adjust=False)
+    action = yf.Ticker(ticker)
+    histo = action.history(period="13mo", auto_adjust=False)
     # Yahoo renvoie parfois une dernière ligne sans cours (séance pas encore clôturée,
     # donnée corrigée) : on l'enlève, sinon le spot et la vol vaudraient NaN.
     histo = histo.dropna(subset=["Close", "Adj Close"])
     if histo.empty:
         raise ValueError(f"Aucune donnée Yahoo Finance pour {ticker}")
+
+    # Devise de cotation, lue dans les métadonnées de l'historique (pas de requête en plus).
+    # Les actions de Londres sont en pence (GBp) : on convertit cours et dividendes en livres.
+    devise_cotation = (getattr(action, "history_metadata", None) or {}).get("currency") or "?"
+    devise, diviseur = normalize_currency(devise_cotation)
+    histo[["Close", "Adj Close", "Dividends"]] = histo[["Close", "Adj Close", "Dividends"]] / diviseur
 
     derniere_date = histo.index[-1]
     spot = float(histo["Close"].iloc[-1])  # dernier cours de clôture réel
@@ -120,6 +198,8 @@ def fetch_equity_data(ticker):
         "div_yield": q,
         "dividendes_12m": total_div,
         "date": derniere_date.date().isoformat(),
+        "devise": devise,
+        "devise_cotation": devise_cotation,
     }
 
 

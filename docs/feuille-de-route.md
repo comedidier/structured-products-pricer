@@ -6,7 +6,7 @@ Les étapes sont classées de la plus simple à la plus avancée.
 
 ---
 
-## Étape 1 : recherche de n'importe quel sous-jacent
+## Étape 1 : recherche de n'importe quel sous-jacent ✅ fait
 
 **Objectif** : taper un nom ou un ticker (« apple », « TTE », « Nestlé ») et choisir parmi les résultats.
 

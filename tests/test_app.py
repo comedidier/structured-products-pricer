@@ -15,7 +15,8 @@ from streamlit.testing.v1 import AppTest
 
 from pricer import market_data, Market, CapitalProtectedNote, BarrierReverseConvertible
 
-ACTION_FICTIVE = {"spot": 50.0, "vol": 0.25, "div_yield": 0.02, "dividendes_12m": 1.0, "date": "2026-12-07"}
+ACTION_FICTIVE = {"spot": 50.0, "vol": 0.25, "div_yield": 0.02, "dividendes_12m": 1.0, "date": "2026-12-07",
+                  "devise": "EUR", "devise_cotation": "EUR"}
 COURBE_FICTIVE = ({0.5: 0.02, 1: 0.025, 5: 0.03, 10: 0.035}, "2026-12-07")
 
 
@@ -60,7 +61,7 @@ def test_app_se_lance_et_affiche_les_donnees(app):
     assert not app.exception
     assert app.radio(key="produit").options == ["Note à capital garanti", "Reverse convertible", "Autocall Phoenix"]
     tableau = app.dataframe[0].value
-    assert "50,00 €" in tableau["Valeur"].tolist()
+    assert "50,00 EUR" in tableau["Valeur"].tolist()
     assert "Yahoo Finance" in tableau["Source"].iloc[0]
     assert "historique" in app.warning[0].value  # message vol historique / implicite
 
@@ -122,3 +123,52 @@ def test_le_produit_choisi_reste_affiche_apres_price(app):
     cliquer_price(app, "form_ac")
     assert app.radio(key="produit").value == "Autocall Phoenix"
     assert metrique(app, "Coupon au pair")
+
+
+RESULTATS_FICTIFS = [
+    {"ticker": "VOD.L", "nom": "Vodafone Group", "place": "London", "devise_cotation": "GBp", "devise": "GBP"},
+    {"ticker": "VOD", "nom": "Vodafone Group", "place": "NASDAQ", "devise_cotation": "USD", "devise": "USD"},
+]
+
+
+def test_recherche_d_un_sous_jacent(app, monkeypatch):
+    monkeypatch.setattr(market_data, "search_underlyings", lambda requete: RESULTATS_FICTIFS)
+    monkeypatch.setattr(market_data, "fetch_equity_data",
+                        lambda ticker: dict(ACTION_FICTIVE, spot=1.08, devise="GBP", devise_cotation="GBp"))
+    app.radio(key="mode_sous_jacent").set_value("Recherche").run()
+    assert not app.exception
+    assert "Tapez" in app.info[0].value  # rien de choisi tant que la recherche est vide
+
+    app.text_input(key="requete").input("vodafone").run()
+    assert not app.exception
+    assert app.sidebar.selectbox[0].options == [
+        "VOD.L · London · GBP (cotée en GBp) — Vodafone Group",
+        "VOD · NASDAQ · USD — Vodafone Group",
+    ]
+    assert "1,08 GBP" in app.dataframe[0].value["Valeur"].tolist()
+    # Sous-jacent hors zone euro : avertissement sur le taux
+    assert any("taux en euros" in w.value for w in app.warning)
+    cliquer_price(app, "form_cpn")
+    assert metrique(app, "Participation au pair")
+
+
+def test_recherche_sans_resultat(app, monkeypatch):
+    monkeypatch.setattr(market_data, "search_underlyings", lambda requete: [])
+    app.radio(key="mode_sous_jacent").set_value("Recherche").run()
+    app.text_input(key="requete").input("zzzz").run()
+    assert not app.exception
+    assert "Aucune action" in app.sidebar.warning[0].value
+
+
+def test_pas_d_avertissement_devise_pour_le_cac40(app):
+    assert not any("taux en euros" in w.value for w in app.warning)
+
+
+def test_taux_saisi_a_la_main(app):
+    """Le taux saisi dans le formulaire remplace la courbe BCE (ex : sous-jacent hors zone euro)."""
+    app.number_input(key="cpn_taux").set_value(4.0)
+    cliquer_price(app, "form_cpn")
+    marche = Market(spot=50.0, rate=0.04, div_yield=0.02, vol=0.25, funding_spread=0.005)
+    attendu = CapitalProtectedNote(maturity=5).fair_participation(marche, margin=0.01)
+    assert en_nombre(metrique(app, "Participation au pair")) == pytest.approx(attendu, abs=1e-4)
+    assert any("saisie manuelle" in c.value for c in app.caption)
