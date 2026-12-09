@@ -1,7 +1,9 @@
-numpy
-scipy
-matplotlib
-pytest
-streamlit
-yfinance
-pandas
+# Versions figées : celles avec lesquelles le projet est développé et testé (Python 3.13).
+# L'app et les tests passent aussi avec Streamlit 1.68.0 (dernière version vérifiée).
+numpy==2.1.3
+scipy==1.15.3
+matplotlib==3.10.0
+pandas==2.2.3
+yfinance==1.8.0
+streamlit==1.45.1
+pytest==8.3.4

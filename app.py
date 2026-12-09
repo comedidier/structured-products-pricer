@@ -314,17 +314,22 @@ with st.container(border=True):
 def saisie_marche(prefixe):
     """
     Champs de marché du formulaire, pré-remplis avec les données téléchargées.
-    La clé contient le ticker : quand on change de sous-jacent, les champs se remettent à jour.
+
+    Streamlit garde la valeur d'un champ tant que sa clé ne change pas, même si la valeur par
+    défaut change. La clé contient donc le ticker ET la version des données (heure du dernier
+    cours, ou date de clôture) : quand on change de sous-jacent ou que les données sont
+    rafraîchies, les champs repartent des nouvelles valeurs.
     """
+    version = f"{ticker}_{action.get('heure_spot') or action.get('date') or 'secours'}"
     st.markdown("**Marché** (modifiable)")
     c1, c2, c3 = st.columns(3)
     spot = c1.number_input(f"Spot ({devise})", min_value=0.01, value=round(action["spot"], 2),
                            help="Pré-rempli avec le dernier cours différé (ou la dernière clôture).",
-                           key=f"{prefixe}_spot_{ticker}")
+                           key=f"{prefixe}_spot_{version}")
     vol = c2.number_input("Vol historique (%)", 1.0, 150.0, round(100 * action["vol"], 2), 0.5,
-                          key=f"{prefixe}_vol_{ticker}")
+                          key=f"{prefixe}_vol_{version}")
     div = c3.number_input("Dividende continu (%)", 0.0, 20.0, round(100 * action["div_yield"], 2), 0.1,
-                          key=f"{prefixe}_div_{ticker}")
+                          key=f"{prefixe}_div_{version}")
     c4, c5, c6 = st.columns(3)
     a_une_courbe = courbes.get(devise_produit) is not None
     taux = c4.number_input(f"Taux {devise_produit} (%)", -2.0, 15.0, value=None, step=0.1, key=f"{prefixe}_taux",
@@ -344,11 +349,11 @@ def saisie_marche(prefixe):
                                   placeholder="courbe" if courbe_sj else "à saisir",
                                   help=f"Taux sans risque {devise}, qui entre dans le drift du sous-jacent.")
         rho = c8.number_input("Corrélation ρ", -1.0, 1.0, round(parametres_quanto["rho"], 2), 0.05,
-                              key=f"{prefixe}_rho_{ticker}",
+                              key=f"{prefixe}_rho_{ticker}_{parametres_quanto['date']}",
                               help=f"Corrélation entre l'action et {parametres_quanto['paire']} "
                                    f"({devise_produit} par {devise}).")
         vol_fx = c9.number_input("Vol du change (%)", 0.0, 50.0, round(100 * parametres_quanto["vol_fx"], 2), 0.5,
-                                 key=f"{prefixe}_volfx_{ticker}")
+                                 key=f"{prefixe}_volfx_{ticker}_{parametres_quanto['date']}")
         saisie |= {"taux_sj": None if taux_sj is None else taux_sj / 100, "rho": rho, "vol_fx": vol_fx / 100}
     return saisie
 

@@ -8,12 +8,18 @@ Les téléchargements (Yahoo Finance, BCE) sont remplacés par des données fict
 les tests passent hors ligne et donnent toujours le même résultat.
 """
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 import streamlit as st
 from streamlit.testing.v1 import AppTest
 
 from pricer import market_data, Market, CapitalProtectedNote, BarrierReverseConvertible
+
+# Chemin absolu de app.py, construit depuis l'emplacement de ce fichier (tests/ -> dossier du projet).
+# Un simple "app.py" serait cherché dans tests/ par les versions récentes de Streamlit.
+APP = str(Path(__file__).resolve().parent.parent / "app.py")
 
 ACTION_FICTIVE = {"spot": 50.0, "vol": 0.25, "div_yield": 0.02, "dividendes_12m": 1.0, "date": "2026-12-07",
                   "devise": "EUR", "devise_cotation": "EUR"}
@@ -29,9 +35,18 @@ def donnees_fictives(monkeypatch):
 
 @pytest.fixture
 def app(donnees_fictives):
-    at = AppTest.from_file("app.py", default_timeout=120)
+    at = AppTest.from_file(APP, default_timeout=120)
     at.run()
     return at
+
+
+def champ(at, formulaire, libelle):
+    """
+    Champ numérique d'un formulaire, retrouvé par son libellé.
+    (Sa clé contient l'heure des données de marché, qui change d'un test à l'autre.)
+    """
+    prefixe = formulaire.removeprefix("form_") + "_"
+    return next(n for n in at.number_input if n.key.startswith(prefixe) and n.label.startswith(libelle))
 
 
 def metrique(at, libelle):
@@ -90,7 +105,7 @@ def test_vol_saisie_a_la_main(app):
     """La vol modifiée dans le formulaire est bien utilisée : plus de vol, plus de coupon."""
     cliquer_price(app, "form_brc")
     coupon_avant = en_nombre(metrique(app, "Coupon au pair"))
-    app.number_input(key="brc_vol_AC.PA").set_value(40.0)
+    champ(app, "form_brc", "Vol historique").set_value(40.0)
     cliquer_price(app, "form_brc")
     assert en_nombre(metrique(app, "Coupon au pair")) > coupon_avant
 
@@ -110,7 +125,7 @@ def test_app_fonctionne_sans_internet(monkeypatch):
     monkeypatch.setattr(market_data, "fetch_ecb_curve", erreur)
     st.cache_data.clear()
 
-    at = AppTest.from_file("app.py", default_timeout=120)
+    at = AppTest.from_file(APP, default_timeout=120)
     at.run()
     assert not at.exception
     assert any("indisponible" in e.value for e in at.sidebar.error)
@@ -190,7 +205,7 @@ def test_affichage_du_dernier_cours_differe(app, monkeypatch):
     lignes = dict(zip(tableau["Paramètre"], zip(tableau["Valeur"], tableau["Date"])))
     assert lignes["Spot — dernier cours (différé)"] == ("50,50 EUR", "08/12 15:12 UTC+1")
     assert lignes["Dernière clôture"] == ("50,00 EUR", "07/12/2026")
-    assert app.number_input(key="cpn_spot_AC.PA").value == 50.5  # le formulaire part du dernier cours
+    assert champ(app, "form_cpn", "Spot").value == 50.5  # le formulaire part du dernier cours
     assert any("clôture officiel" in c.value for c in app.caption)
 
 
@@ -340,9 +355,25 @@ def test_produit_quanto_en_eur(app_apple):
 def test_quanto_rho_saisi_a_la_main(app_apple):
     """rho et la vol du change sont modifiables ; rho = 0 : seul l'écart de taux joue."""
     app_apple.radio(key="devise_produit_USD").set_value("EUR").run()
-    app_apple.number_input(key="cpn_rho_AAPL").set_value(0.0)
+    champ(app_apple, "form_cpn", "Corrélation").set_value(0.0)
     cliquer_price(app_apple, "form_cpn")
     q_quanto = 0.02 + 0.03 - 0.047
     marche = Market(spot=200.0, rate=0.03, div_yield=q_quanto, vol=0.25, funding_spread=0.005)
     attendu = CapitalProtectedNote(maturity=5).fair_participation(marche, margin=0.01)
     assert en_nombre(metrique(app_apple, "Participation au pair")) == pytest.approx(attendu, abs=1e-4)
+
+
+
+def test_champs_mis_a_jour_quand_les_donnees_changent(app, monkeypatch):
+    """
+    Données rafraîchies (nouveau cours, nouvelle vol) : les champs pré-remplis repartent des
+    nouvelles valeurs, même si l'utilisateur ne les a pas touchés. Avec Streamlit récent, une
+    clé de widget inchangée garderait l'ancienne valeur.
+    """
+    assert champ(app, "form_cpn", "Spot").value == 50.0
+    monkeypatch.setattr(market_data, "fetch_equity_data", lambda ticker: dict(
+        ACTION_FICTIVE, spot=52.0, vol=0.30, source_spot="dernier cours", heure_spot="2026-12-09T10:05:00+01:00"))
+    st.cache_data.clear()
+    app.run()
+    assert champ(app, "form_cpn", "Spot").value == 52.0
+    assert champ(app, "form_cpn", "Vol historique").value == 30.0

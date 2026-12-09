@@ -205,7 +205,7 @@ demo.py                # démo et graphique de convergence
 - Dividende estimé sur les 12 derniers mois : un desk utiliserait les dividendes futurs anticipés (futures sur dividendes, consensus des analystes).
 - Taux et dividendes constants sur la durée du produit : le taux est celui de la courbe à la maturité, sans structure par terme dans la simulation.
 - Taux sans risque sur la courbe des États AAA : les banques actualisent plutôt sur la courbe €STR (OIS).
-- **Une seule courbe de taux, en euros** : pour une action cotée dans une autre devise (USD, GBP, CHF...), l'application le signale et il faut saisir le taux de cette devise à la main.
-- Courbe USD : taux « par » du Trésor, et non taux zéro-coupon (écart faible). Pas de courbe automatique en GBP ni en CHF.
+- Courbe USD : taux « par » du Trésor, et non taux zéro-coupon (écart faible). Pas de courbe automatique en GBP ni en CHF : le taux est à saisir à la main.
+- **Quanto : corrélation estimée sur des clôtures non synchrones.** La clôture de la Bourse de New York (22 h à Paris) et celle du taux de change sur Yahoo ne tombent pas à la même heure. Une partie des mouvements communs se retrouve donc sur deux jours différents, ce qui tend à **sous-estimer** la corrélation ρ, et donc la correction de drift ρ σ σ_FX. Un desk utiliserait des prix synchrones ou des rendements sur plusieurs jours. ρ est modifiable dans le formulaire.
 - Données Yahoo Finance gratuites, sans garantie : cours **différés** (environ 15 minutes), parfois manquants ou corrigés après coup.
 - Un seul sous-jacent : les produits worst-of sur panier nécessiteront une simulation corrélée.
