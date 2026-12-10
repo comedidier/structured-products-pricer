@@ -35,4 +35,4 @@ Suivre `docs/feuille-de-route.md`, une étape à la fois (code, tests, pytest ve
 
 1. ~~Repo Git + publication sur GitHub.~~ Fait : github.com/comedidier/structured-products-pricer
 2. ~~App Streamlit (`app.py`).~~ Fait. Greeks de la reverse convertible à ajouter.
-3. Extensions : ~~step-down et période de non-rappel sur l'autocall~~ (fait), ~~worst-of sur panier~~ (fait), smile de vol, README en anglais.
+3. Extensions : ~~step-down et période de non-rappel sur l'autocall~~ (fait), ~~worst-of sur panier~~ (fait), ~~smile de vol~~ (étape 14 : vol implicite à la monnaie ou à la barrière ; un modèle à vol locale ou Heston reste à faire), README en anglais.

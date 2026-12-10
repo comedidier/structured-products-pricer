@@ -243,6 +243,12 @@ Exemple (Apple, 10/12/2026, échéance janvier 2027) : vol implicite d'environ 3
 
 Exemple réel (Apple, 10/12/2026, Phoenix 5 ans par défaut) : coupon au pair de 8,5 % avec la vol historique, et **9,8 % → 13,6 %** avec la vol implicite à la monnaie (28,2 %) puis à la barrière de 60 % (36,4 %).
 
+### Affichage
+
+- **Bandeau** : la source de vol choisie et sa valeur à 1 an et 5 ans (à la barrière du produit affiché), avec la date de la chaîne d'options. Sans options cotées (actions européennes), un message indique que seule la vol historique est disponible.
+- **Encadré repliable « Smile de vol implicite et structure par terme »** : vol implicite en fonction du strike (4 échéances) et vol à la monnaie par maturité.
+- **Résultat** : le coupon (ou la participation) au pair avec la vol choisie, la fourchette vol à la monnaie → vol à la barrière (autocall, reverse convertible), et le même calcul **avec la vol historique** pour comparaison. La légende précise la vol utilisée, sa maturité, et si elle est prolongée à plat.
+
 ## Devises et produits quanto
 
 **Produit dans la devise du sous-jacent** : le taux sans risque vient de la courbe de cette devise.
@@ -293,8 +299,8 @@ demo.py                # démo et graphique de convergence
 
 ## Limites actuelles
 
-- Volatilité constante : pas de smile de volatilité.
-- **Volatilité historique, pas implicite** : la vol réalisée sur un an n'est pas celle que cotent les options. Un desk utiliserait la surface de vol implicite (qui dépend du strike et de la maturité) : les prix de l'application sont indicatifs.
+- Volatilité constante pendant toute la simulation (pas de vol locale ni stochastique).
+- **Vol implicite : une seule vol par pricing.** Pour les actions américaines, l'app prend une vol de la nappe (à la monnaie ou à la barrière) mais la simulation reste à vol constante : elle ne reproduit pas tout le smile (il faudrait de la vol locale ou Heston). Au-delà de la dernière échéance cotée (environ 1,5 an), la vol est prolongée à plat. Actions européennes et paniers : vol historique seulement (pas d'options européennes sur Yahoo).
 - Dividende estimé sur les 12 derniers mois : un desk utiliserait les dividendes futurs anticipés (futures sur dividendes, consensus des analystes).
 - Taux et dividendes constants sur la durée du produit : le taux est celui de la courbe à la maturité, sans structure par terme dans la simulation.
 - Taux sans risque sur la courbe des États AAA : les banques actualisent plutôt sur la courbe €STR (OIS).

@@ -335,7 +335,7 @@ Avec un seul sous-jacent, on retrouve exactement le produit actuel.
 
 ---
 
-## Étape 14 : volatilité implicite
+## Étape 14 : volatilité implicite ✅ fait
 
 ### Ce qu'on peut obtenir gratuitement
 
@@ -363,7 +363,7 @@ Avec un seul sous-jacent, on retrouve exactement le produit actuel.
 - À l'inverse, la vol à la barrière appliquée partout gonfle aussi la partie à la monnaie (rappel, coupons) : le coupon au pair est alors plutôt **surestimé**. Afficher les deux résultats comme une **fourchette approximative**, en le disant clairement.
 - La vraie solution est un modèle qui reproduit tout le smile (vol locale ou Heston), qui pourra faire l'objet d'une étape suivante.
 
-### 14c. Affichage
+### 14c. Affichage ✅ fait
 
 - Dans le bandeau des données de marché : la source de vol choisie et sa valeur, avec la date de la chaîne d'options.
 - Un **petit graphique du smile** (vol implicite en fonction de K/S, une courbe par échéance, 3 ou 4 échéances) et la **structure par terme** de la vol à la monnaie, dans un encadré repliable pour garder la page compacte.

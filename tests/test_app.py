@@ -1040,3 +1040,48 @@ def test_panier_pas_de_vol_implicite(app_panier, monkeypatch):
     monkeypatch.setattr(market_data, "fetch_option_chain", lambda ticker, *a, **k: chaine_options_fictive())
     app_panier.run()
     assert not [r for r in app_panier.radio if r.key == "source_vol"]
+
+
+# --- Étape 14c : affichage de la vol implicite ---------------------------------------------
+
+def test_bandeau_source_et_valeur_de_la_vol(app_options):
+    assert any("Vol historique : 25,00 %" in c.value for c in app_options.caption)
+    app_options.radio(key="source_vol").set_value("Implicite à la monnaie").run()
+    legende = next(c.value for c in app_options.caption if "Nappe de vol implicite" in c.value)
+    assert "Vol implicite à la monnaie : 1 an" in legende and "5 ans" in legende
+    from datetime import date
+    assert f"options du {date.today():%d/%m/%Y}" in legende
+    app_options.radio(key="source_vol").set_value("Implicite à la barrière").run()
+    # Note à capital garanti (produit par défaut) : pas de barrière, on reste à la monnaie
+    assert any("Vol implicite à la monnaie" in c.value for c in app_options.caption)
+    app_options.radio(key="produit").set_value("Autocall").run()
+    assert any("Vol implicite à la barrière (60 % du spot)" in c.value for c in app_options.caption)
+
+
+def test_smile_dans_un_encadre_repliable(app_options):
+    encadres = [e for e in app_options.expander if e.label == "Smile de vol implicite et structure par terme"]
+    assert len(encadres) == 1
+    def elements(bloc):  # tous les éléments de l'encadré, colonnes comprises
+        for enfant in getattr(bloc, "children", {}).values():
+            yield enfant
+            yield from elements(enfant)
+    assert any(e.type in ("imgs", "image") for e in elements(encadres[0]))  # le graphique matplotlib
+
+
+def test_pas_de_smile_sans_options(app):
+    assert not [e for e in app.expander if "Smile" in e.label]
+
+
+@pytest.mark.parametrize("formulaire, libelle_prix, libelle_hist", [
+    ("form_cpn", "Participation au pair", "Participation vol historique"),
+    ("form_brc", "Coupon au pair", "Coupon vol historique"),
+    ("form_ac", "Coupon au pair", "Coupon vol historique"),
+])
+def test_resultat_compare_a_la_vol_historique(app_options, formulaire, libelle_prix, libelle_hist):
+    cliquer_price(app_options, formulaire)
+    historique = en_nombre(metrique(app_options, libelle_prix))
+    assert libelle_hist not in metriques(app_options)  # source historique : rien à comparer
+    app_options.radio(key="source_vol").set_value("Implicite à la barrière").run()
+    cliquer_price(app_options, formulaire)
+    assert en_nombre(metrique(app_options, libelle_hist)) == pytest.approx(historique, abs=1e-4)
+    assert en_nombre(metrique(app_options, libelle_prix)) != pytest.approx(historique, abs=1e-4)

@@ -119,6 +119,34 @@ def payoff_chart(perfs, courbes, barrieres, titre):
     return fig
 
 
+def smile_chart(smile, nappe):
+    """
+    À gauche : smile de vol implicite (vol en fonction de K/S), une courbe par échéance (4 au plus,
+    réparties de la plus courte à la plus longue). À droite : structure par terme de la vol à la monnaie.
+    """
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(8, 2.8))
+    echeances = sorted(smile["echeance"].unique())
+    choisies = [echeances[i] for i in np.unique(np.round(np.linspace(0, len(echeances) - 1, 4)).astype(int))]
+    for echeance in choisies:
+        points = smile[smile["echeance"] == echeance]
+        ax1.plot(100 * points["moneyness"], 100 * points["vol"], "o-", markersize=2.5, linewidth=1.2,
+                 label=f"{echeance:%d/%m/%Y}")
+    ax1.axvline(100, color="grey", linestyle=":", linewidth=1)
+    ax1.set_xlabel("Strike (% du spot)", fontsize=8)
+    ax1.set_ylabel("Vol implicite (%)", fontsize=8)
+    ax1.set_title("Smile par échéance", fontsize=9)
+    ax1.legend(fontsize=7)
+    termes = nappe.structure_par_terme()
+    ax2.plot([t for t, _ in termes], [100 * v for _, v in termes], "o-", markersize=3, linewidth=1.2)
+    ax2.set_xlabel("Maturité (années)", fontsize=8)
+    ax2.set_title("Vol à la monnaie (forward)", fontsize=9)
+    for ax in (ax1, ax2):
+        ax.tick_params(labelsize=7)
+        ax.grid(alpha=0.3)
+    fig.tight_layout()
+    return fig
+
+
 def grille_de_metriques(items):
     """
     Grille compacte de résultats (3 par ligne), à la place des grosses st.metric.
@@ -348,6 +376,28 @@ if sous_jacent_choisi and not panier and donnees_ok:
         else:
             raison_sans_options = str(erreur)
 info_vol = {}  # vol utilisée par le dernier pricing (rempli par construire_marche)
+
+
+def valeur_source_vol(source):
+    """
+    Source de vol choisie et sa valeur, pour le bandeau. La vol exacte dépend de la maturité et de la
+    barrière du produit (indiquées dans le résultat) : on montre ici 1 an et 5 ans.
+    """
+    if source == "historique":
+        return f"**Vol historique : {pct(action['vol'])}** (champ Vol, 1 an de cours)."
+    barriere_produit = {"Autocall": st.session_state.get("ac_prot", 60) / 100,
+                        "Reverse convertible": st.session_state.get("brc_bar", 60) / 100}.get(
+                            st.session_state.get("produit"))
+    valeurs = []
+    for T in (1, 5):
+        taux_T = taux_sans_risque(T, devise)[0] or 0.0
+        forward = action["spot"] * np.exp((taux_T - action["div_yield"]) * T)
+        valeurs.append(f"{T} an{'s' if T > 1 else ''} {pct(vol_selon_source(nappe, source, T, action['spot'], forward, barriere_produit))}")
+    ou = ("à la monnaie" if source == "monnaie" or barriere_produit is None
+          else f"à la barrière ({pct(barriere_produit, 0)} du spot)")
+    pourquoi = (" (la note à capital garanti n'a pas de barrière de protection)"
+                if source == "barriere" and barriere_produit is None else "")
+    return f"**Vol implicite {ou} : {' · '.join(valeurs)}**{pourquoi}."
 
 
 # ----------------------------------------------------------------------
@@ -755,6 +805,13 @@ def ligne_fourchette(valeurs, libelle="Coupon"):
             "marché), la vol à la barrière le surestime plutôt.")
 
 
+def ligne_historique(valeurs, libelle="Coupon", suffixe=""):
+    """Même résultat au pair avec la vol historique du bandeau, pour comparaison."""
+    valeur = valeurs.get("historique")
+    return (f"{libelle} vol historique", "—" if valeur is None else pct(valeur) + suffixe,
+            f"Même calcul avec la vol historique du bandeau ({pct(saisie['vol'])}), pour comparaison.")
+
+
 JOURS_SEMAINE = ["L", "M", "M", "J", "V", "S", "D"]
 MOIS = ["janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc."]
 
@@ -876,9 +933,15 @@ with bandeau:
                  "(K = barrière × spot). Les puts loin sous le spot sont cotés plus cher (skew) : avec la vol "
                  "à la monnaie, le put vendu par l'investisseur est trop bon marché et le coupon au pair "
                  "sous-estimé.")]
-        c_info_vol.caption(f"Nappe de vol implicite : {len(smile)} options de {len(nappe.echeances)} échéances "
-                           f"(jusqu'à {nombre(nappe.derniere_echeance, 1)} an), options du {date_fr(date_chaine)}. "
-                           "Au-delà, vol prolongée à plat.")
+        c_info_vol.caption(valeur_source_vol(source_vol) + f" Nappe de vol implicite : {len(smile)} options de "
+                           f"{len(nappe.echeances)} échéances (jusqu'à {nombre(nappe.derniere_echeance, 1)} an), "
+                           f"options du {date_fr(date_chaine)} ; au-delà, vol prolongée à plat.")
+        with st.expander("Smile de vol implicite et structure par terme"):
+            colonne_graphique, colonne_texte = st.columns([3, 1])  # graphique compact
+            colonne_graphique.pyplot(smile_chart(smile, nappe))
+            colonne_texte.caption("Vol implicite recalculée à partir du prix milieu (bid + ask) / 2 des options hors de la "
+                       "monnaie (puts sous le forward, calls au-dessus), par inversion de Black-Scholes. Options "
+                       "américaines : la prime d'exercice anticipé, faible hors de la monnaie, est négligée.")
     elif sous_jacent_choisi and not panier and raison_sans_options:
         st.caption(f"Vol historique uniquement : {raison_sans_options} (Yahoo ne fournit pas les options "
                    "des actions européennes).")
@@ -1026,6 +1089,17 @@ if produit == "Note à capital garanti":
                 ("Options", nombre(participation * note.option_value_per_participation(marche)),
                  "Coût du call (ou call spread) pour la participation" + (" au pair." if not resoudre_coupon else ".")),
             ]
+            if info_vol.get("source", "historique") != "historique":
+                def resoudre_note(m):
+                    try:
+                        if resoudre_coupon:
+                            return replace(note).fair_conditional_coupon(m, saisie["marge"])
+                        return replace(note).fair_participation(m, saisie["marge"])
+                    except ValueError:  # pas de solution avec cette vol
+                        return None
+                valeurs = resultat_par_source(resoudre_note, maturite, None, ["historique"])
+                prix.append(ligne_historique(valeurs, "Coupon" if resoudre_coupon else "Participation",
+                                             " / an" if resoudre_coupon else ""))
             stats = []
             if garantis or conditionnel:
                 n_dates = len(note.coupon_dates())
@@ -1071,8 +1145,8 @@ if produit == "Reverse convertible":
         comparaison_brc = []
         if info_vol.get("source", "historique") != "historique":
             valeurs = resultat_par_source(lambda m: brc.fair_coupon(m, saisie["marge"]), maturite, barriere,
-                                          ["monnaie", "barriere"], {info_vol["source"]: brc.coupon})
-            comparaison_brc.append(ligne_fourchette(valeurs))
+                                          ["monnaie", "barriere", "historique"], {info_vol["source"]: brc.coupon})
+            comparaison_brc += [ligne_fourchette(valeurs), ligne_historique(valeurs)]
         stats = brc.risk_stats(marche, n_paths=N_PATHS, seed=42)
         perfs = np.linspace(0.2, 1.5, 400)
         coupons_total = brc.notional * brc.coupon * maturite
@@ -1266,9 +1340,9 @@ if produit == "Autocall":
         comparaison_ac = []
         if info_vol.get("source", "historique") != "historique":
             valeurs = resultat_par_source(lambda m: ac.fair_coupon(m, saisie["marge"], n_paths=N_PATHS),
-                                          maturite_reelle, protection, ["monnaie", "barriere"],
+                                          maturite_reelle, protection, ["monnaie", "barriere", "historique"],
                                           {info_vol["source"]: ac.coupon})
-            comparaison_ac.append(ligne_fourchette(valeurs))
+            comparaison_ac += [ligne_fourchette(valeurs), ligne_historique(valeurs)]
         panier_quotidien = isinstance(marche, BasketMarket) and quotidienne
         greeks = ac.greeks(marche, n_paths=N_PATHS_GREEKS_PANIER if panier_quotidien else N_PATHS)
         stats = ac.risk_stats(marche, n_paths=N_PATHS)
