@@ -28,6 +28,7 @@ from pricer.black_scholes import bs_greeks
 from pricer.products.autocall import Autocall, step_down_barriers
 from pricer.basket import BasketMarket, greeks_panier
 from pricer.calendars import WEEKENDS, calendrier_du_panier, calendrier_du_ticker
+from pricer.implied_vol import NappeDeVol, build_smile, vol_selon_source
 from pricer.schedule import (ajouter_mois, calendrier_autocall, date_ancrage, delai_ancrage, derniere_date_best_strike,
                              en_annees, en_csv, en_excel, fixings_best_strike, parametres_best_strike)
 
@@ -152,6 +153,22 @@ def courbe_devise(devise_courbe):
 @st.cache_data(ttl=3600, show_spinner="Corrélation entre les actions du panier…")
 def correlation_panier(tickers):
     return market_data.fetch_correlation(list(tickers))
+
+
+@st.cache_data(ttl=3600, show_spinner="Vol implicite : options cotées (Yahoo Finance)…")
+def smile_action(ticker_options, div_yield, devise_taux, spot_secours):
+    """
+    Smile de vol implicite de l'action : (smile, date de la chaîne, spot). Lève une ValueError
+    s'il n'y a pas d'options cotées (actions européennes sur Yahoo) ou pas de courbe de taux.
+    """
+    donnees = market_data.fetch_option_chain(ticker_options)
+    courbe = courbe_devise(devise_taux)
+    if courbe is None:
+        raise ValueError(f"pas de courbe de taux {devise_taux} pour inverser les prix d'options")
+    spot = donnees["spot"] or spot_secours
+    smile = build_smile(donnees["chaine"], spot, lambda T: market_data.interpolate_rate(courbe[0], T),
+                        div_yield, donnees["date"])
+    return smile, donnees["date"], spot
 
 
 @st.cache_data(ttl=3600, show_spinner="Corrélation action / change…")
@@ -314,6 +331,23 @@ def taux_sans_risque(maturite, devise_taux=None):
         return None, f"pas de courbe {devise_taux or devise_produit} automatique"
     points, date_courbe, source = courbe
     return market_data.interpolate_rate(points, maturite), source + (f" du {date_courbe}" if date_courbe else "")
+
+
+# Vol implicite (étape 14) : une seule action, avec des options cotées sur Yahoo (actions américaines).
+# Sinon (actions européennes, paniers, données manuelles) : vol historique.
+SOURCES_VOL = {"Historique": "historique", "Implicite à la monnaie": "monnaie",
+               "Implicite à la barrière": "barriere"}
+nappe, smile, date_chaine, raison_sans_options = None, None, None, None
+if sous_jacent_choisi and not panier and donnees_ok:
+    try:
+        smile, date_chaine, _ = smile_action(ticker, action["div_yield"], devise, action["spot"])
+        nappe = NappeDeVol(smile)
+    except Exception as erreur:
+        if market_data.est_limite_de_requetes(erreur):
+            raison_sans_options = market_data.message_erreur_yahoo(erreur, "Options cotées")
+        else:
+            raison_sans_options = str(erreur)
+info_vol = {}  # vol utilisée par le dernier pricing (rempli par construire_marche)
 
 
 # ----------------------------------------------------------------------
@@ -560,9 +594,11 @@ def saisie_marche():
     return saisie
 
 
-def construire_marche(saisie, maturite):
+def construire_marche(saisie, maturite, barriere=None, vol_forcee=None):
     """
     Market à partir du formulaire. Renvoie (market, source du taux).
+    Vol : celle du bandeau (historique), ou la vol implicite de la nappe à la maturité du produit,
+    à la monnaie ou au niveau de la barrière (source du bandeau, ou vol_forcee pour comparer).
     Quanto : le dividende est remplacé par le dividende « quanto-ajusté » (voir market_data.quanto_div_yield),
     pour que les formules habituelles donnent le bon drift et la bonne actualisation.
     """
@@ -595,14 +631,26 @@ def construire_marche(saisie, maturite):
     if "panier" in saisie:
         return construire_panier(saisie, taux, source), source
     dividende = saisie["div"]
+    taux_action = taux_ou_saisie(saisie["taux_sj"], devise)[0] if quanto else taux
+    vol, source_choisie = saisie["vol"], vol_forcee or source_vol
+    if source_choisie != "historique" and nappe is not None:
+        forward = saisie["spot"] * np.exp((taux_action - saisie["div"]) * maturite)
+        vol = vol_selon_source(nappe, source_choisie, maturite, saisie["spot"], forward, barriere)
+    if vol_forcee is None:  # pricing principal : on garde la vol utilisée pour la légende du résultat
+        info_vol.clear()
+        info_vol.update({"source": source_choisie if nappe is not None else "historique", "vol": vol,
+                         "maturite": maturite, "barriere": barriere, "vol_historique": saisie["vol"],
+                         "extrapolee": nappe is not None and nappe.est_extrapolee(maturite),
+                         "derniere_echeance": nappe.derniere_echeance if nappe is not None else None,
+                         "date_chaine": date_chaine})
     if quanto:
         taux_sj, source_sj = taux_ou_saisie(saisie["taux_sj"], devise)
         dividende = market_data.quanto_div_yield(saisie["div"], taux_sj, taux, saisie["rho"],
-                                                 saisie["vol"], saisie["vol_fx"])
+                                                 vol, saisie["vol_fx"])
         source += (f" ; quanto : taux {devise} {pct(taux_sj, 3)} ({source_sj}), ρ {nombre(saisie['rho'], 2)}, "
                    f"vol change {pct(saisie['vol_fx'])}, dividende {pct(saisie['div'])} ajusté en {pct(dividende)}")
     marche = Market(spot=saisie["spot"], rate=taux, div_yield=dividende,
-                    vol=saisie["vol"], funding_spread=saisie["spread"])
+                    vol=vol, funding_spread=saisie["spread"])
     return marche, source
 
 
@@ -667,6 +715,46 @@ def greeks_par_action(g, m):
     return lignes
 
 
+LIBELLES_SOURCE_VOL = {v: k for k, v in SOURCES_VOL.items()}
+
+
+def description_vol(info):
+    """Vol utilisée, pour la légende du résultat (vide si vol historique)."""
+    if not info or info.get("source", "historique") == "historique":
+        return ""
+    ou = ("à la monnaie" if info["source"] == "monnaie" or info["barriere"] is None
+          else f"au niveau de la barrière ({pct(info['barriere'], 0)} du spot)")
+    texte = f"vol implicite {ou} à {nombre(info['maturite'], 1)} an(s) : {pct(info['vol'])}"
+    if info["extrapolee"]:
+        texte += f", prolongée à plat au-delà de la dernière échéance cotée ({nombre(info['derniere_echeance'], 1)} an)"
+    return texte + f" (options du {date_fr(info['date_chaine'])}) · "
+
+
+def resultat_par_source(resoudre, maturite_vol, barriere, sources, deja=None):
+    """
+    Même calcul au pair (coupon ou participation) avec d'autres sources de vol, pour comparer.
+    resoudre(marché) -> valeur ; deja : {source: valeur} déjà calculées (pas de recalcul).
+    """
+    valeurs = dict(deja or {})
+    for source in sources:
+        if source not in valeurs:
+            marche_source, _ = construire_marche(saisie, maturite_vol, barriere, vol_forcee=source)
+            valeurs[source] = resoudre(marche_source)
+    return valeurs
+
+
+def ligne_fourchette(valeurs, libelle="Coupon"):
+    """
+    Fourchette approximative : vol à la monnaie partout (coupon plutôt sous-estimé : le put vendu,
+    loin sous le spot, est trop bon marché sans le skew) et vol à la barrière partout (plutôt
+    surestimé : la partie à la monnaie, rappel et coupons, est aussi valorisée avec une vol trop haute).
+    """
+    return (f"Fourchette {libelle.lower()}", f"{pct(valeurs['monnaie'])} → {pct(valeurs['barriere'])}",
+            "Approximation : vol à la monnaie partout → vol à la barrière partout. Une seule vol ne peut pas "
+            "reproduire tout le smile ; la vol à la monnaie sous-estime plutôt le coupon (put vendu trop bon "
+            "marché), la vol à la barrière le surestime plutôt.")
+
+
 JOURS_SEMAINE = ["L", "M", "M", "J", "V", "S", "D"]
 MOIS = ["janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc."]
 
@@ -715,6 +803,7 @@ def afficher_resultat(cle):
         m = resultat["marche"]
         st.caption(
             f"Pricé le {resultat['heure']} · {resultat['methode']} · "
+            f"{description_vol(resultat.get('info_vol'))}"
             f"{description_marche(m)}, "
             f"taux {pct(m.rate, 3)} ({resultat['source_taux']}), spread {m.funding_spread * 10_000:.0f} bp, "
             f"marge {pct(resultat['marge'])}"
@@ -758,7 +847,8 @@ def entete_resultat(marche, source_taux, marge, methode):
     else:
         libelle = f"{nom} ({ticker})" if sous_jacent_choisi else "données saisies à la main"
     return {"sous_jacent": libelle, "heure": datetime.now().strftime("%d/%m/%Y à %H:%M:%S"),
-            "marche": marche, "source_taux": source_taux, "marge": marge, "methode": methode}
+            "marche": marche, "source_taux": source_taux, "marge": marge, "methode": methode,
+            "info_vol": dict(info_vol)}
 
 
 with bandeau:
@@ -776,6 +866,22 @@ with bandeau:
         st.markdown(f"**Aucun sous-jacent** — recherchez une action ci-dessus, ou saisissez spot, vol et dividende "
                     f"à la main. Produit en {devise_produit}, nominal 100, probabilités risque-neutres.")
     saisie = saisie_marche()
+    source_vol = "historique"
+    if nappe is not None:
+        c_source, c_info_vol = st.columns([3, 4], vertical_alignment="center")
+        source_vol = SOURCES_VOL[c_source.radio(
+            "Vol du pricing", list(SOURCES_VOL), horizontal=True, key="source_vol",
+            help="Historique : le champ Vol ci-dessus. Implicite : vol de la nappe des options cotées, à la "
+                 "maturité du produit, à la monnaie (K = forward) ou au niveau de la barrière de protection "
+                 "(K = barrière × spot). Les puts loin sous le spot sont cotés plus cher (skew) : avec la vol "
+                 "à la monnaie, le put vendu par l'investisseur est trop bon marché et le coupon au pair "
+                 "sous-estimé.")]
+        c_info_vol.caption(f"Nappe de vol implicite : {len(smile)} options de {len(nappe.echeances)} échéances "
+                           f"(jusqu'à {nombre(nappe.derniere_echeance, 1)} an), options du {date_fr(date_chaine)}. "
+                           "Au-delà, vol prolongée à plat.")
+    elif sous_jacent_choisi and not panier and raison_sans_options:
+        st.caption(f"Vol historique uniquement : {raison_sans_options} (Yahoo ne fournit pas les options "
+                   "des actions européennes).")
     sans_courbe = [d for d in dict.fromkeys([devise_produit, devise]) if courbes.get(d) is None
                    and (d == devise_produit or quanto)]
     if sans_courbe:
@@ -958,10 +1064,15 @@ if produit == "Reverse convertible":
     zone_resultat = st.container()  # résultat (ou message d'erreur), sous le formulaire
 
     if price:
-        marche, source_taux = construire_marche(saisie, maturite)
+        marche, source_taux = construire_marche(saisie, maturite, barriere)
         brc = BarrierReverseConvertible(maturity=maturite, barrier=barriere, n_paths=N_PATHS,
                                         barrier_type="daily" if type_barriere == "Quotidienne" else "european")
         brc.coupon = brc.fair_coupon(marche, saisie["marge"])
+        comparaison_brc = []
+        if info_vol.get("source", "historique") != "historique":
+            valeurs = resultat_par_source(lambda m: brc.fair_coupon(m, saisie["marge"]), maturite, barriere,
+                                          ["monnaie", "barriere"], {info_vol["source"]: brc.coupon})
+            comparaison_brc.append(ligne_fourchette(valeurs))
         stats = brc.risk_stats(marche, n_paths=N_PATHS, seed=42)
         perfs = np.linspace(0.2, 1.5, 400)
         coupons_total = brc.notional * brc.coupon * maturite
@@ -982,7 +1093,7 @@ if produit == "Reverse convertible":
                 ("Coupon au pair", pct(brc.coupon), "Coupon annuel qui fait valoir le produit 100 × (1 - marge)."),
                 ("Put vendu", nombre(brc.put_value(marche)), "Valeur du put down-and-in vendu par l'investisseur."),
                 ("Zéro-coupon", nombre(brc.zero_coupon_value(marche)), "Remboursement du nominal, actualisé à taux + spread."),
-            ],
+            ] + comparaison_brc,
             "greeks": greeks_brc,
             "stats": [
                 ("Barrière touchée", pct(stats["proba_barriere_touchee"], 1), "Probabilité risque-neutre."),
@@ -1141,7 +1252,8 @@ if produit == "Autocall":
 
     if price:
         # Taux lu sur la courbe à l'échéance réelle : délai avant le strike + délai avant l'ancrage + maturité
-        marche, source_taux = construire_marche(saisie, delai_strike + ac.anchor_offset() + maturite)
+        maturite_reelle = delai_strike + ac.anchor_offset() + maturite
+        marche, source_taux = construire_marche(saisie, maturite_reelle, protection)
         options_strike = (
             ([f"strike le {date_strike:%d/%m/%Y}"] if delai_strike > 0 else [])
             + ([f"best strike {best_strike.lower()} jusqu'au {fixings[-1]:%d/%m/%Y} ({len(fixings)} fixings)"]
@@ -1151,6 +1263,12 @@ if produit == "Autocall":
         dates_rappel = dates[:-1][np.isfinite(niveaux[:-1])]  # dates où le rappel est possible
         premier_rappel = (f"{nombre(ac.anchor_offset() + dates_rappel[0], 2)} an" if len(dates_rappel) else "jamais")
         ac.coupon = ac.fair_coupon(marche, saisie["marge"], n_paths=N_PATHS)
+        comparaison_ac = []
+        if info_vol.get("source", "historique") != "historique":
+            valeurs = resultat_par_source(lambda m: ac.fair_coupon(m, saisie["marge"], n_paths=N_PATHS),
+                                          maturite_reelle, protection, ["monnaie", "barriere"],
+                                          {info_vol["source"]: ac.coupon})
+            comparaison_ac.append(ligne_fourchette(valeurs))
         panier_quotidien = isinstance(marche, BasketMarket) and quotidienne
         greeks = ac.greeks(marche, n_paths=N_PATHS_GREEKS_PANIER if panier_quotidien else N_PATHS)
         stats = ac.risk_stats(marche, n_paths=N_PATHS)
@@ -1179,7 +1297,7 @@ if produit == "Autocall":
                 ("Coupon au pair", pct(ac.coupon), aide_coupon),
                 ("Rappel anticipé", pct(stats["proba_rappel_total"], 1), "Probabilité risque-neutre d'un rappel avant maturité."),
                 ("Durée de vie", f"{nombre(stats['duree_de_vie_moyenne'], 1)} ans", "Durée de vie moyenne du produit."),
-            ],
+            ] + comparaison_ac,
             "greeks": greeks_par_action(greeks, marche) if isinstance(marche, BasketMarket) else [
                 ("Delta", nombre(greeks["delta"], 3), "Variation du prix pour +1 % de spot."),
                 ("Gamma", nombre(greeks["gamma"], 4), "Variation du delta pour +1 % de spot."),

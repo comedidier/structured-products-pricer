@@ -959,3 +959,84 @@ def test_panier_action_manquante(app_panier):
 def test_panier_calendrier_commun_aux_places(app_panier):
     cliquer_price(app_panier, "form_ac")
     assert any("Euronext Paris + Xetra (Francfort)" in c.value for c in app_panier.caption)
+
+
+# --- Étape 14 : volatilité implicite -------------------------------------------------------
+
+def chaine_options_fictive(spot=200.0, vol_de_m=lambda m: 0.25 - 0.20 * (m - 1), jours=(60, 180, 365, 540)):
+    """Fausse chaîne Yahoo, datée d'aujourd'hui : prix Black-Scholes avec un skew (vol haute sous le spot)."""
+    from datetime import date, timedelta
+
+    import pandas as pd
+
+    from pricer.black_scholes import bs_price
+    aujourd_hui = date.today()
+    chaine = {}
+    for j in jours:
+        T = j / 365
+        strikes = np.arange(0.5, 1.51, 0.05) * spot
+        tables = []
+        for option_type in ("call", "put"):
+            prix = np.array([bs_price(spot, k, T, 0.045, 0.02, vol_de_m(k / spot), option_type) for k in strikes])
+            tables.append(pd.DataFrame({"strike": strikes, "bid": prix * 0.995, "ask": prix * 1.005,
+                                        "volume": 10.0, "openInterest": 100.0}))
+        chaine[(aujourd_hui + timedelta(days=j)).isoformat()] = tuple(tables)
+    return {"chaine": chaine, "spot": spot, "date": aujourd_hui.isoformat()}
+
+
+@pytest.fixture
+def app_options(app_apple, monkeypatch):
+    """Apple avec une fausse chaîne d'options (skew) : les trois sources de vol sont proposées."""
+    monkeypatch.setattr(market_data, "fetch_option_chain", lambda ticker, *a, **k: chaine_options_fictive())
+    st.cache_data.clear()
+    app_apple.run()
+    assert not app_apple.exception
+    return app_apple
+
+
+def test_action_sans_options_vol_historique(app):
+    assert not [r for r in app.radio if r.key == "source_vol"]
+    assert any("Vol historique uniquement" in c.value and "pas d'options cotées" in c.value for c in app.caption)
+
+
+def test_action_avec_options_trois_sources(app_options):
+    source = app_options.radio(key="source_vol")
+    assert list(source.options) == ["Historique", "Implicite à la monnaie", "Implicite à la barrière"]
+    assert source.value == "Historique"  # par défaut, comportement inchangé
+    assert any("Nappe de vol implicite" in c.value and "4 échéances" in c.value for c in app_options.caption)
+
+
+def test_vol_historique_par_defaut_inchangee(app_options):
+    cliquer_price(app_options, "form_ac")
+    assert "Fourchette coupon" not in metriques(app_options)
+    assert not any("vol implicite" in c.value for c in app_options.caption if "Pricé le" in c.value)
+
+
+@pytest.mark.parametrize("formulaire", ["form_ac", "form_brc"])
+def test_vol_barriere_coupon_plus_eleve(app_options, formulaire):
+    """Skew : vol à la barrière > vol à la monnaie, donc coupon au pair plus élevé ; fourchette affichée."""
+    app_options.radio(key="source_vol").set_value("Implicite à la monnaie").run()
+    cliquer_price(app_options, formulaire)
+    monnaie = en_nombre(metrique(app_options, "Coupon au pair"))
+    bas, haut = (en_nombre(x) for x in metrique(app_options, "Fourchette coupon").split(" → "))
+    assert bas == pytest.approx(monnaie, abs=1e-4)
+    app_options.radio(key="source_vol").set_value("Implicite à la barrière").run()
+    cliquer_price(app_options, formulaire)
+    barriere = en_nombre(metrique(app_options, "Coupon au pair"))
+    assert barriere > monnaie
+    assert barriere == pytest.approx(haut, abs=1e-4)
+    legende = next(c.value for c in app_options.caption if "Pricé le" in c.value)
+    assert "vol implicite au niveau de la barrière (60 % du spot)" in legende
+
+
+def test_autocall_5_ans_vol_prolongee_a_plat(app_options):
+    app_options.radio(key="source_vol").set_value("Implicite à la monnaie").run()
+    cliquer_price(app_options, "form_ac")
+    legende = next(c.value for c in app_options.caption if "Pricé le" in c.value)
+    assert "prolongée à plat au-delà de la dernière échéance cotée (1,5 an)" in legende
+
+
+def test_panier_pas_de_vol_implicite(app_panier, monkeypatch):
+    monkeypatch.setattr(market_data, "fetch_option_chain", lambda ticker, *a, **k: chaine_options_fictive())
+    app_panier.run()
+    assert not [r for r in app_panier.radio if r.key == "source_vol"]

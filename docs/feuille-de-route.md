@@ -352,7 +352,7 @@ Avec un seul sous-jacent, on retrouve exactement le produit actuel.
 - Une fonction pure (sans Internet) `implied_vol(prix, S, K, T, r, q, type)`, et une fonction `build_smile(chain, S, r, q, date)` qui filtre et renvoie un tableau (échéance, strike, moneyness K/S, vol implicite).
 - Télécharger au plus 8 échéances (de 1 mois à 2 ans), avec un cache d'une heure.
 
-### 14b. Nappe de vol et choix de la vol pour le pricing
+### 14b. Nappe de vol et choix de la vol pour le pricing ✅ fait
 
 - **Interpolation** : en **variance totale** w = σ² T entre les échéances (ce qui évite les incohérences de calendrier), et linéaire en log-moneyness ln(K/F) pour une échéance donnée. Au-delà des échéances cotées (un autocall 5 ans dépasse souvent les options listées), **extrapolation plate** de la vol, signalée dans l'app.
 - **Trois sources de vol au choix dans l'app** :

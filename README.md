@@ -229,6 +229,20 @@ La vol historique mesure les variations passées du cours. Un desk utilise plut�
 
 Exemple (Apple, 10/12/2026, échéance janvier 2027) : vol implicite d'environ 37 % à 80 % du spot, 23 % à la monnaie et 21 % à 120 % : un skew marqué.
 
+### Nappe de vol et choix de la vol pour le pricing
+
+**Nappe** (`NappeDeVol`) : pour une échéance cotée, vol linéaire en log-moneyness ln(K/F) ; entre deux échéances, interpolation linéaire de la **variance totale** w = σ² T (la variance totale croît avec la maturité, l'interpoler évite des incohérences de calendrier). Au-delà de la dernière échéance cotée (2 ans au plus, souvent 1,5 an), **vol prolongée à plat**, ce que l'app signale : un autocall 5 ans dépasse les options listées.
+
+**Trois sources de vol au choix** (dans le bandeau, quand l'action a des options cotées) :
+
+1. **Historique** : le champ Vol du bandeau (seule possible sans options cotées, et pour les paniers) ;
+2. **Implicite à la monnaie** : vol de la nappe à K = forward, à la maturité du produit ;
+3. **Implicite au niveau de la barrière** : vol à K = barrière de protection × spot (ex. 60 %), à la maturité du produit. La note à capital garanti n'a pas de barrière : elle reste à la monnaie.
+
+**Pourquoi la vol à la barrière ?** L'investisseur d'un autocall ou d'une reverse convertible **vend un put loin sous le spot**. Le marché cote ces puts avec une vol plus élevée (le skew). Avec une vol unique à la monnaie, ce put est trop bon marché : le produit paraît valoir plus pour l'investisseur, et le coupon au pair est **sous-estimé**. À l'inverse, la vol à la barrière appliquée partout gonfle aussi la partie à la monnaie (rappel, coupons) : le coupon est alors plutôt **surestimé**. L'app affiche donc les deux comme une **fourchette approximative**. La vraie solution est un modèle qui reproduit tout le smile (vol locale ou Heston) : une étape future.
+
+Exemple réel (Apple, 10/12/2026, Phoenix 5 ans par défaut) : coupon au pair de 8,5 % avec la vol historique, et **9,8 % → 13,6 %** avec la vol implicite à la monnaie (28,2 %) puis à la barrière de 60 % (36,4 %).
+
 ## Devises et produits quanto
 
 **Produit dans la devise du sous-jacent** : le taux sans risque vient de la courbe de cette devise.

@@ -7,7 +7,10 @@ import pandas as pd
 import pytest
 
 from pricer.black_scholes import bs_greeks, bs_price
-from pricer.implied_vol import build_smile, implied_vol, options_retenues
+from pricer.implied_vol import NappeDeVol, build_smile, implied_vol, options_retenues, vol_selon_source
+from pricer.market import Market
+from pricer.products.autocall import Autocall
+from pricer.products.reverse_convertible import BarrierReverseConvertible
 from pricer.market_data import choose_expiries
 
 S, R, Q = 100.0, 0.03, 0.01
@@ -132,3 +135,87 @@ def test_choix_des_echeances():
     assert choisies == sorted(choisies)
     assert choose_expiries(toutes[:3], AUJOURD_HUI) == [toutes[2]]
     assert choose_expiries([], AUJOURD_HUI) == []
+
+
+
+# --- 14b : nappe de vol ---------------------------------------------------------------------
+
+def nappe_fictive(vol_de_k=skew, echeances=(60, 180, 365)):
+    return NappeDeVol(build_smile(chaine_fictive(vol_de_k, echeances), S, R, Q, AUJOURD_HUI))
+
+
+def forward(T):
+    return S * np.exp((R - Q) * T)
+
+
+def test_nappe_retrouve_les_points_cotes():
+    smile = build_smile(chaine_fictive(skew), S, R, Q, AUJOURD_HUI)
+    nappe = NappeDeVol(smile)
+    for ligne in smile.itertuples():
+        assert nappe.vol(ligne.T, ligne.strike, ligne.forward) == pytest.approx(ligne.vol, abs=1e-10)
+
+
+def test_variance_totale_lineaire_entre_echeances():
+    nappe = NappeDeVol(build_smile(chaine_fictive(lambda m: 0.20, echeances=(91,))
+                                   | chaine_fictive(lambda m: 0.30, echeances=(365,)), S, R, Q, AUJOURD_HUI))
+    T1, T2 = 91 / 365, 365 / 365
+    for T in (0.4, 0.6, 0.8):
+        w = 0.20**2 * T1 + (0.30**2 * T2 - 0.20**2 * T1) * (T - T1) / (T2 - T1)
+        assert nappe.vol_monnaie(T, forward(T)) == pytest.approx(np.sqrt(w / T), abs=1e-6)
+    # Variance totale, pas vol : au milieu, la vol n'est pas la moyenne des deux vols
+    assert nappe.vol_monnaie(0.6, forward(0.6)) != pytest.approx(0.25, abs=1e-3)
+
+
+def test_extrapolation_plate():
+    nappe = nappe_fictive()
+    T_max = nappe.derniere_echeance
+    for m in (0.6, 1.0, 1.3):
+        assert nappe.vol(5.0, m * forward(5.0), forward(5.0)) == pytest.approx(
+            nappe.vol(T_max, m * forward(T_max), forward(T_max)), abs=1e-12)
+    assert nappe.est_extrapolee(5.0) and not nappe.est_extrapolee(T_max)
+    # Avant la première échéance : vol plate aussi
+    T_min = nappe.premiere_echeance
+    assert nappe.vol_monnaie(0.01, forward(0.01)) == pytest.approx(nappe.vol_monnaie(T_min, forward(T_min)))
+    # Hors des strikes cotés : vol du dernier strike
+    assert nappe.vol(1.0, 10 * forward(1.0), forward(1.0)) == pytest.approx(
+        nappe.vol(1.0, 1.5 * S, forward(1.0)), abs=0.02)
+
+
+def test_structure_par_terme_et_sources():
+    nappe = nappe_fictive()
+    assert len(nappe.structure_par_terme()) == 3
+    T = 3.0
+    monnaie = vol_selon_source(nappe, "monnaie", T, S, forward(T), barriere=0.6)
+    barriere = vol_selon_source(nappe, "barriere", T, S, forward(T), barriere=0.6)
+    assert barriere > monnaie  # skew : vol plus haute sous le spot
+    assert vol_selon_source(nappe, "barriere", T, S, forward(T), barriere=None) == monnaie
+    with pytest.raises(ValueError):
+        vol_selon_source(nappe, "autre", T, S, forward(T))
+
+
+def test_nappe_vide_refusee():
+    with pytest.raises(ValueError):
+        NappeDeVol(build_smile({}, S, R, Q, AUJOURD_HUI))
+
+
+def test_skew_vol_barriere_donne_un_coupon_plus_eleve():
+    """
+    L'investisseur vend un put loin sous le spot. Avec la vol à la barrière (plus haute à cause du
+    skew), ce put vaut plus : le coupon au pair est plus élevé qu'avec la vol à la monnaie.
+    """
+    nappe = nappe_fictive()
+    T = 5.0
+    coupons = {}
+    for source in ("monnaie", "barriere"):
+        vol = vol_selon_source(nappe, source, T, S, forward(T), barriere=0.6)
+        marche = Market(spot=S, rate=R, div_yield=Q, vol=vol, funding_spread=0.005)
+        coupons[source] = Autocall(maturity=T, protection_barrier=0.6).fair_coupon(marche, 0.01, n_paths=20_000)
+        coupons[source + "_brc"] = BarrierReverseConvertible(maturity=1.0, barrier=0.6).fair_coupon(
+            replace_vol(marche, vol_selon_source(nappe, source, 1.0, S, forward(1.0), barriere=0.6)), 0.01)
+    assert coupons["barriere"] > coupons["monnaie"]
+    assert coupons["barriere_brc"] > coupons["monnaie_brc"]
+
+
+def replace_vol(marche, vol):
+    from dataclasses import replace
+    return replace(marche, vol=vol)

@@ -117,3 +117,94 @@ def build_smile(chain, S, r, q, date):
     colonnes = ["echeance", "T", "type", "strike", "moneyness", "forward", "prix", "vol"]
     smile = pd.DataFrame(lignes, columns=colonnes)
     return smile.sort_values(["echeance", "strike"]).reset_index(drop=True)
+
+
+# ----------------------------------------------------------------------
+# 14b : nappe de vol (interpolation entre strikes et échéances)
+# ----------------------------------------------------------------------
+SOURCES_VOL = ("historique", "monnaie", "barriere")
+
+
+class NappeDeVol:
+    """
+    Nappe de vol implicite σ(T, K) construite à partir du smile coté (build_smile).
+
+    - Pour une échéance cotée : vol linéaire en log-moneyness k = ln(K / F), F le forward de
+      l'échéance ; plate au-delà du premier et du dernier strike coté.
+    - Entre deux échéances : interpolation linéaire de la **variance totale** w = σ² T à k fixé.
+      La variance totale doit croître avec la maturité (sinon il y aurait un arbitrage de
+      calendrier) ; l'interpoler directement préserve cette propriété, ce que ne fait pas
+      toujours une interpolation de la vol.
+    - Avant la première échéance et après la dernière : **vol plate** (celle de l'échéance la
+      plus proche). Un autocall 5 ans dépasse souvent les options cotées (2 ans au plus ici) :
+      l'app le signale (`est_extrapolee`).
+    """
+
+    def __init__(self, smile):
+        if smile is None or len(smile) == 0:
+            raise ValueError("pas d'options exploitables pour construire une nappe de vol")
+        self.echeances = []  # (T, log-moneyness triés, vols)
+        for _, groupe in smile.groupby("T", sort=True):
+            if len(groupe) < 2:  # une seule option : pas de smile, on ignore l'échéance
+                continue
+            k = np.log(groupe["strike"].to_numpy() / groupe["forward"].to_numpy())
+            ordre = np.argsort(k)
+            self.echeances.append((float(groupe["T"].iloc[0]), k[ordre], groupe["vol"].to_numpy()[ordre]))
+        if not self.echeances:
+            raise ValueError("pas assez d'options par échéance pour construire une nappe de vol")
+
+    @property
+    def premiere_echeance(self):
+        return self.echeances[0][0]
+
+    @property
+    def derniere_echeance(self):
+        return self.echeances[-1][0]
+
+    def est_extrapolee(self, T):
+        """Vrai si T est au-delà de la dernière échéance cotée (vol prolongée à plat)."""
+        return T > self.derniere_echeance + 1e-12
+
+    def _vol_echeance(self, i, k):
+        _, ks, vols = self.echeances[i]
+        return float(np.interp(k, ks, vols))  # linéaire entre strikes, plate au-delà
+
+    def vol(self, T, K, forward):
+        """Vol implicite pour la maturité T (années) et le strike K, F étant le forward à T."""
+        if T <= 0 or K <= 0 or forward <= 0:
+            raise ValueError("maturité, strike et forward doivent être positifs")
+        k = np.log(K / forward)
+        maturites = [e[0] for e in self.echeances]
+        if T <= maturites[0]:
+            return self._vol_echeance(0, k)
+        if T >= maturites[-1]:
+            return self._vol_echeance(len(maturites) - 1, k)
+        j = int(np.searchsorted(maturites, T))  # maturites[j-1] < T < maturites[j] (ou égal)
+        T1, T2 = maturites[j - 1], maturites[j]
+        w1 = self._vol_echeance(j - 1, k) ** 2 * T1
+        w2 = self._vol_echeance(j, k) ** 2 * T2
+        w = w1 + (w2 - w1) * (T - T1) / (T2 - T1)
+        return float(np.sqrt(max(w, 0.0) / T))
+
+    def vol_monnaie(self, T, forward):
+        """Vol à la monnaie forward (K = F)."""
+        return self.vol(T, forward, forward)
+
+    def structure_par_terme(self):
+        """[(T, vol à la monnaie)] pour chaque échéance cotée."""
+        return [(T, self._vol_echeance(i, 0.0)) for i, (T, _, _) in enumerate(self.echeances)]
+
+
+def vol_selon_source(nappe, source, T, spot, forward, barriere=None):
+    """
+    Vol du pricing selon la source choisie :
+    - "monnaie" : vol de la nappe à K = forward, à la maturité du produit ;
+    - "barriere" : vol à K = barrière × spot (ex. 60 %), à la maturité du produit. Sans barrière
+      (note à capital garanti), on reste à la monnaie.
+    ("historique" ne passe pas par la nappe.)
+    """
+    if source not in ("monnaie", "barriere"):
+        raise ValueError(f"source de vol inconnue : {source}")
+    if source == "monnaie" or barriere is None:
+        return nappe.vol_monnaie(T, forward)
+    return nappe.vol(T, barriere * spot, forward)
