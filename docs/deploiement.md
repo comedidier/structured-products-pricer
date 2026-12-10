@@ -1,6 +1,6 @@
 # Mettre le pricer en ligne (Streamlit Community Cloud)
 
-Objectif : une adresse publique du type `https://structured-products-pricer.streamlit.app`.
+Adresse publique de l'app : `https://structured-notes-pricer.streamlit.app`.
 Le dépôt est prêt (étape 12) ; **le déploiement se fait par toi**, avec ton compte GitHub.
 
 ## Ce qui est déjà prêt dans le dépôt
@@ -33,4 +33,4 @@ Ensuite, **chaque `git push` sur `main` met l'app en ligne à jour automatiqueme
 - Pricer un autocall avec la protection « Quotidienne » : le calcul doit aboutir sans erreur de mémoire.
 - Après quelques jours sans visite, l'app se met en veille : le premier visiteur clique sur le bouton pour la réveiller (environ une minute).
 
-Si l'adresse finale est différente de `structured-products-pricer.streamlit.app`, il faut corriger le lien en haut du README.
+Si l'adresse change un jour (autre nom choisi sur share.streamlit.io), corriger le lien en haut du README et ici.

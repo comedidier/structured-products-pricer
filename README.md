@@ -1,6 +1,6 @@
 # Structured Products Pricer
 
-**Essayer l'application en ligne : [structured-products-pricer.streamlit.app](https://structured-products-pricer.streamlit.app)** (Streamlit Community Cloud ; si elle est en veille, cliquer pour la réveiller). Mise en ligne : voir [docs/deploiement.md](docs/deploiement.md).
+**Essayer l'application en ligne : [structured-notes-pricer.streamlit.app](https://structured-notes-pricer.streamlit.app)** (Streamlit Community Cloud ; si elle est en veille, cliquer pour la réveiller). Mise en ligne : voir [docs/deploiement.md](docs/deploiement.md).
 
 Pricer de produits structurés en Python : formules fermées de Black-Scholes et moteur Monte Carlo, validés l'un contre l'autre.
 
@@ -212,6 +212,22 @@ Toutes les règles des produits (rappel, coupon, protection, airbag, mémoire, b
 **Greeks** : delta et vega **par action**, et sensibilité à la corrélation (variation du prix si toutes les corrélations montent de 10 points). L'investisseur d'un worst-of est **« long corrélation »** : quand les actions bougent ensemble, il y a moins de chances qu'une seule s'effondre, donc le coupon au pair d'un worst-of baisse quand la corrélation monte.
 
 Exemple réel (09/12/2026, Phoenix par défaut de l’app, barrière de coupon 70 %, protection 60 %) : coupon au pair de 11,3 % sur Accor seule, **32,1 %** sur un worst-of Accor / Kering / SAP (corrélations 0,48, 0,16 et 0,16).
+
+## Volatilité implicite (actions américaines)
+
+La vol historique mesure les variations passées du cours. Un desk utilise plutôt la **vol implicite** : celle que le marché met dans le prix des options cotées aujourd'hui. Elle dépend du strike (le **skew** : sur les actions, les puts loin sous le spot sont cotés avec une vol plus haute) et de la maturité.
+
+**Calcul** (`pricer/implied_vol.py`, `market_data.fetch_option_chain`) :
+
+- chaînes d'options Yahoo Finance, **8 échéances au plus, de 1 mois à 2 ans** (cache d'une heure) ;
+- prix = **milieu (bid + ask) / 2**, pas le dernier prix, qui peut dater. La colonne `impliedVolatility` de Yahoo n'est pas utilisée : on recalcule soi-même ;
+- options exclues : sans bid, avec ask ≤ bid, écart bid-ask > 30 % du milieu, ni volume ni open interest, à moins de 7 jours de l'échéance, strike hors de 50 % à 150 % du spot ;
+- **options hors de la monnaie seulement** : puts sous le forward, calls au-dessus. Les options sur actions américaines sont **américaines** (exerçables à tout moment). Pour les options hors de la monnaie, la prime d'exercice anticipé est faible : Black-Scholes (européen) reste une bonne approximation ;
+- inversion de Black-Scholes avec `brentq` sur [0,1 % ; 300 %] ; taux de la courbe USD à la maturité de l'option, dividende continu déjà calculé, temps = jours calendaires / 365. Un prix hors des bornes de non-arbitrage donne « pas de vol » plutôt qu'une valeur fausse.
+
+**Actions européennes** : Yahoo ne fournit pas les options cotées sur Euronext ni sur Xetra (vérifié le 10/12/2026 sur AC.PA, MC.PA, TTE.PA et SAP.DE : aucune échéance). Pour ces actions, l'app garde la vol historique.
+
+Exemple (Apple, 10/12/2026, échéance janvier 2027) : vol implicite d'environ 37 % à 80 % du spot, 23 % à la monnaie et 21 % à 120 % : un skew marqué.
 
 ## Devises et produits quanto
 

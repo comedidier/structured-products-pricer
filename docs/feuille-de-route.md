@@ -332,3 +332,48 @@ Avec un seul sous-jacent, on retrouve exactement le produit actuel.
 - **Cholesky** : une matrice non définie positive est refusée.
 - **Calendrier** : un jour férié à Paris mais pas à New York est sauté pour un panier mixte.
 - Mémoire et temps : un worst-of de 3 actions, à barrière quotidienne sur 5 ans, reste sous quelques secondes avec 50 000 trajectoires (simulation par paquets).
+
+---
+
+## Étape 14 : volatilité implicite
+
+### Ce qu'on peut obtenir gratuitement
+
+- **Actions et indices américains** : `yfinance` donne les chaînes d'options cotées (`Ticker.options` pour les échéances, `Ticker.option_chain(date)` pour les calls et puts : strike, bid, ask, dernier prix, volume, open interest).
+- **Actions européennes** : Yahoo ne fournit a priori pas les options cotées sur Euronext. **Le vérifier** sur quelques tickers (`AC.PA`, `MC.PA`, `TTE.PA`). Si c'est confirmé, garder la vol historique pour ces actions avec un message clair, comme aujourd'hui.
+- Ne **pas** utiliser la colonne `impliedVolatility` de Yahoo : elle est souvent calculée sur un dernier prix ancien. On recalcule soi-même.
+
+### 14a. Calcul de la vol implicite ✅ fait
+
+- **Prix retenu** : le milieu (bid + ask) / 2. Exclure les options sans bid, avec ask ≤ bid, avec un écart bid-ask trop large (par exemple > 30 % du milieu), sans volume ni open interest, à moins de 7 jours de l'échéance, et dont le strike est en dehors de 50 % à 150 % du spot.
+- **Options hors de la monnaie uniquement** : puts pour les strikes sous le forward, calls au-dessus. Les options sur actions américaines sont **américaines** (exerçables à tout moment). Pour les options hors de la monnaie, la prime d'exercice anticipé est faible, donc Black-Scholes reste une bonne approximation. Le dire dans le README.
+- **Inversion de Black-Scholes** : trouver σ tel que `bs_price(S, K, T, r, q, σ) = prix du marché`, avec `scipy.optimize.brentq` sur [0,1 %, 300 %]. Si le prix sort des bornes de non-arbitrage (sous la valeur intrinsèque actualisée ou au-dessus du maximum possible), renvoyer « pas de vol » plutôt qu'une valeur fausse.
+- Taux : la courbe USD déjà en place, à la maturité de l'option. Dividende : le taux continu déjà calculé. Temps : jours calendaires jusqu'à l'échéance / 365.
+- Une fonction pure (sans Internet) `implied_vol(prix, S, K, T, r, q, type)`, et une fonction `build_smile(chain, S, r, q, date)` qui filtre et renvoie un tableau (échéance, strike, moneyness K/S, vol implicite).
+- Télécharger au plus 8 échéances (de 1 mois à 2 ans), avec un cache d'une heure.
+
+### 14b. Nappe de vol et choix de la vol pour le pricing
+
+- **Interpolation** : en **variance totale** w = σ² T entre les échéances (ce qui évite les incohérences de calendrier), et linéaire en log-moneyness ln(K/F) pour une échéance donnée. Au-delà des échéances cotées (un autocall 5 ans dépasse souvent les options listées), **extrapolation plate** de la vol, signalée dans l'app.
+- **Trois sources de vol au choix dans l'app** :
+  1. **Historique** (actuelle, et seule possible sans options cotées) ;
+  2. **Implicite à la monnaie** : vol de la nappe à K = forward, à la maturité du produit ;
+  3. **Implicite au niveau de la barrière** : vol de la nappe à K = barrière de protection × spot (ex. 60 %), à la maturité du produit.
+- Expliquer dans l'app et le README **pourquoi l'option 3 existe** : l'investisseur vend un put loin sous le spot, et le marché cote ces puts avec une vol plus élevée (le skew). Avec une vol unique à la monnaie, ce put est trop bon marché : le produit paraît valoir plus pour l'investisseur, et le coupon au pair est **sous-estimé**.
+- À l'inverse, la vol à la barrière appliquée partout gonfle aussi la partie à la monnaie (rappel, coupons) : le coupon au pair est alors plutôt **surestimé**. Afficher les deux résultats comme une **fourchette approximative**, en le disant clairement.
+- La vraie solution est un modèle qui reproduit tout le smile (vol locale ou Heston), qui pourra faire l'objet d'une étape suivante.
+
+### 14c. Affichage
+
+- Dans le bandeau des données de marché : la source de vol choisie et sa valeur, avec la date de la chaîne d'options.
+- Un **petit graphique du smile** (vol implicite en fonction de K/S, une courbe par échéance, 3 ou 4 échéances) et la **structure par terme** de la vol à la monnaie, dans un encadré repliable pour garder la page compacte.
+- Dans le résultat : le coupon (ou la participation) au pair, et pour comparaison le même calcul avec la vol historique.
+
+### Tests (sans Internet)
+
+- **Aller-retour** : pour plusieurs strikes, maturités et vols, calculer un prix avec `bs_price`, puis retrouver la vol avec `implied_vol` (à 1e-6 près), pour les calls et les puts.
+- Prix hors des bornes de non-arbitrage → pas de vol, sans erreur.
+- **Filtrage** sur une fausse chaîne d'options : options sans bid, écart trop large et strikes trop éloignés exclus ; puts sous le forward et calls au-dessus.
+- **Interpolation** : on retrouve les points cotés exactement ; la variance totale est interpolée linéairement entre deux échéances ; l'extrapolation au-delà de la dernière échéance est plate.
+- **Effet attendu sur un smile fictif avec skew** (vol plus haute pour les strikes bas) : le coupon au pair d'un autocall avec la vol à la barrière est **plus élevé** qu'avec la vol à la monnaie.
+- App : une action européenne sans options affiche le message de repli sur la vol historique ; une action américaine (fausse chaîne) affiche les trois choix.

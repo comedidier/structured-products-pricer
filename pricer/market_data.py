@@ -50,6 +50,22 @@ CURVE_SOURCES = {"EUR": "BCE — courbe AAA", "USD": "Trésor américain"}
 # ----------------------------------------------------------------------
 # Calculs (sans Internet)
 # ----------------------------------------------------------------------
+def choose_expiries(expiries, today, max_count=8, min_days=30, max_days=730):
+    """
+    Échéances d'options à télécharger : entre 1 mois et 2 ans, au plus max_count, réparties
+    régulièrement (Yahoo liste beaucoup d'échéances proches, hebdomadaires, et peu de lointaines).
+    """
+    from datetime import date as Date
+
+    jour = Date.fromisoformat(str(today)[:10])
+    dans_la_fenetre = sorted(e for e in expiries
+                             if min_days <= (Date.fromisoformat(str(e)[:10]) - jour).days <= max_days)
+    if len(dans_la_fenetre) <= max_count:
+        return dans_la_fenetre
+    rangs = np.unique(np.round(np.linspace(0, len(dans_la_fenetre) - 1, max_count)).astype(int))
+    return [dans_la_fenetre[i] for i in rangs]
+
+
 def historical_vol(prices, window=TRADING_DAYS):
     """
     Volatilité historique annualisée sur les `window` derniers rendements.
@@ -480,3 +496,26 @@ def fetch_quanto_data(ticker, underlying_currency, product_currency):
     rho, vol_fx, n_jours = quanto_parameters(action, change)
     return {"rho": rho, "vol_fx": vol_fx, "jours": n_jours, "paire": paire,
             "date": change.dropna().index[-1].date().isoformat()}
+
+
+def fetch_option_chain(ticker, today=None, max_expiries=8):
+    """
+    Chaînes d'options cotées sur Yahoo : {"chaine": {échéance: (calls, puts)}, "spot", "date"}.
+    Yahoo n'a pas les options des actions européennes (vérifié sur AC.PA, MC.PA, TTE.PA, SAP.DE) :
+    on lève alors une ValueError, et l'app garde la vol historique.
+    """
+    from datetime import date as Date
+
+    import yfinance as yf
+
+    jour = today or Date.today()
+    titre = yf.Ticker(ticker)
+    echeances = choose_expiries(titre.options, jour, max_expiries)
+    if not echeances:
+        raise ValueError(f"pas d'options cotées sur Yahoo Finance pour {ticker}")
+    chaine, spot = {}, None
+    for echeance in echeances:
+        options = titre.option_chain(echeance)
+        chaine[echeance] = (options.calls, options.puts)
+        spot = spot or (options.underlying or {}).get("regularMarketPrice")
+    return {"chaine": chaine, "spot": spot, "date": Date.fromisoformat(str(jour)[:10]).isoformat()}
